@@ -18,7 +18,8 @@ h3 { font-size: 1.08rem; margin: 1.2rem 0 .4rem; }
 code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .88em; }
 code { overflow-wrap: anywhere; }
 pre { background: var(--bg-secondary, #0f1729); border: 1px solid var(--border, #1f2d47); border-radius: 8px; padding: 10px 12px; overflow-x: auto; white-space: pre; }
-pre code { overflow-wrap: normal; }
+/* 11-28: code in a code block keeps the block's size (.88em twice was 11.4 px, under the 12 px floor). */
+pre code { overflow-wrap: normal; font-size: inherit; }
 .table-wrap { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-size: .92rem; }
 th, td { text-align: left; vertical-align: top; padding: 7px 9px; border-bottom: 1px solid var(--border, #1f2d47); }
