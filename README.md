@@ -668,5 +668,5 @@ POSTs have their own per-address limit zones (nginx refuses `limit_req` inside `
 <!-- versions:start -->
 - openvibe-contracts: v0.454.0
 - openvibe-sdk: v0.192.0
-- openvibe-shared: v4.350.0
+- openvibe-shared: v4.351.0
 <!-- versions:end -->
