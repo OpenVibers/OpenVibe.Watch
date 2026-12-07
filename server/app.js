@@ -43,7 +43,7 @@ const TEXT_INDEX = [
     'a check that failed is recorded as failed, and an absent value stays absent.',
     '',
     'Pages (HTML, server-rendered): /, /watches, /how-it-works, /updates. Sign in at /auth/login.',
-    'This text index is what a non-browser client gets here.',
+    'This text index is what a client that asks for text/plain gets here.',
     '',
     'GET  /api/v1/watches, /api/v1/watches/:id                                      (watch.watch.read)',
     'POST/PATCH/DELETE /api/v1/watches[/:id], POST /api/v1/watches/:id/pause, /resume (watch.watch.manage)',
@@ -207,11 +207,12 @@ async function createApp({ config, db, registry, check, observations, scheduler,
     app.use('/api', (req, res) => http.sendProblem(res, 404, 'watch.not_found', { detail: `no route ${req.method} ${req.path}`, ctx: req.ov }));
 
     // ── Pages ───────────────────────────────────────────────────────────────────────────────
-    // `/` answers the text index to a client that does not ask for HTML (the service's own index,
-    // kept from before the site existed); a browser falls through to the home page below.
+    // `/` answers the text index only to a client that asks for plain text (the service's own index, kept from before the
+    // site existed). Everyone else gets the home page: bingbot and GPTBot say "Accept: */*", and until 2026-12-06 they were
+    // given this text, marked noindex, for the site's own front page.
     app.get('/', (req, res, next) => {
-        if (/\btext\/html\b/.test(String(req.get('accept') || ''))) return next();
-        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        const accept = String(req.get('accept') || '');
+        if (!/\btext\/plain\b/.test(accept) || /\btext\/html\b/.test(accept)) return next();
         res.setHeader('Vary', 'Accept');
         return res.type('text/plain').send(TEXT_INDEX);
     });

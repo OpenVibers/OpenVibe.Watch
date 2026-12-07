@@ -46,6 +46,11 @@ t('the signed-out pages say what Watch is and ask for a sign-in', async () => {
     assert.match(home.text, /Sign in with OpenVibe/);
     assert.strictEqual(home.headers.get('content-type').split(';')[0], 'text/html');
 
+    // bingbot and GPTBot say "Accept: */*": they get the same front page, open to search engines, not the service's text index.
+    const crawler = await svc.get('/', { headers: { accept: '*/*' } });
+    assert.strictEqual(crawler.headers.get('content-type').split(';')[0], 'text/html');
+    assert.ok(!/noindex/.test(crawler.headers.get('x-robots-tag') || '') && /<meta name="robots" content="index, follow/.test(crawler.text), 'the home is open to every crawler');
+
     const watches = await svc.get('/watches');
     assert.strictEqual(watches.status, 200);
     assert.match(watches.text, /Sign in with OpenVibe/);
