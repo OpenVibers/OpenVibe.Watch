@@ -205,7 +205,7 @@ t('a link can start the form filled in, with bounded values only', async () => {
     assert.strictEqual(ignored.status, 200);
     assert.doesNotMatch(ignored.text, /a b&lt;script&gt;|a b<script>/, 'a malformed path is dropped');
     assert.doesNotMatch(ignored.text, /<option value="drop-table"/, 'an op the template does not have is dropped');
-    assert.match(ignored.text, /<option value="lt" selected/, 'the template default op stays selected');
+    assert.match(ignored.text, /<option value="changed" selected/, "the template default op (changes, 12-09) stays selected");
 });
 
 t('the plain create and edit forms save an Actor agent action', async () => {
