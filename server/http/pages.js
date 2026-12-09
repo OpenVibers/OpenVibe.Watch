@@ -66,7 +66,9 @@ const TEMPLATES = {
         kind: 'api',
         kindWords: 'a JSON API',
         ops: ['changed', 'gt', 'gte', 'lt', 'lte', 'eq', 'ne', 'contains', 'matches', 'exists', 'absent'],
-        defaultOp: 'lt',
+        // "changes" needs no value: "drops below" with an empty value refused the form at once (12-09, Codex's walk). A link
+        // that means a threshold (op and value in its query) still starts with it.
+        defaultOp: 'changed',
         extraction: 'json',
     },
     event: {
