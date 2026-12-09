@@ -35,6 +35,10 @@ th { color: var(--text-secondary, #96a7c2); font-weight: 600; }
 .notice.bad { border-left-color: var(--error, #ef4444); }
 button { font: inherit; cursor: pointer; }
 form.inline { display: inline; }
+/* A small settings form in rows: the choice, an optional checkbox on its own line, then Save (12-09, UI note #291: on
+   a phone the checkbox wrapped around the choice and the button). */
+form.rows { display: grid; gap: 10px; justify-items: start; }
+form.rows .check-row { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 
 /* ── Buttons ────────────────────────────────────────────── */
