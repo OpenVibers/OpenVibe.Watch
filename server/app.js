@@ -171,7 +171,7 @@ async function createApp({ config, db, registry, check, observations, scheduler,
     // Terms, Privacy and DMCA in this site's own words (openvibe-shared/legal, profile 'service'; 11-03: the footer's
     // legal links answered 404 here). The facts must match the code: change both together.
     const legal = require('openvibe-shared/legal');
-    app.get(legal.PATHS, legal.handler({
+    app.get(legal.PATHS.filter((p) => p !== '/how-it-works'), legal.handler({
         "host": "openvibe.watch",
         "name": "OpenVibe.Watch",
         "id": "watch",
