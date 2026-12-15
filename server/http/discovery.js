@@ -20,6 +20,7 @@ const DISALLOW = ['/auth/', '/watches'];
 const PAGE_TEXT = {
     '/': ['OpenVibe.Watch home', 'Define a watch over a page, a feed or an API, choose the condition that fires, and sign in to see what each check found. Watch prefers the site\'s own ETag before it re-reads a body, and never checks more often than the cadence you choose.'],
     '/how-it-works': ['How it checks', 'The carrier order (conditional GET first, feeds and APIs before pages), the polite per-host spacing, the cadence floor, and what every check state means.'],
+    '/updates': ['What shipped on OpenVibe.Watch', 'This site\'s update log, from the network changelog feed.'],
 };
 
 function dayOf(ts) {
@@ -42,6 +43,8 @@ function homeJsonLd(config) {
 const publicPages = () => [
     { path: '/', changefreq: 'weekly', priority: 1.0 },
     { path: '/how-it-works', changefreq: 'monthly', priority: 0.6 },
+    // 12-15 (the owner: "anything not offered to search engines is offered"): the update log is indexed and was in no sitemap.
+    { path: '/updates', changefreq: 'daily', priority: 0.4 },
 ];
 
 function createDiscoveryRoutes({ config }) {
