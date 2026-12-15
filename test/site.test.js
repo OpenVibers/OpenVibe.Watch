@@ -598,6 +598,7 @@ t('discovery files describe the site and keep the person pages out of the sitema
     assert.strictEqual(sitemap.status, 200);
     assert.match(sitemap.text, /<loc>[^<]*\/<\/loc>/);
     assert.match(sitemap.text, /how-it-works/);
+    assert.match(sitemap.text, /<loc>[^<]*\/updates<\/loc>/, 'the update log (12-15)');
     assert.ok(!/watches/.test(sitemap.text), 'no watches in the sitemap');
     const llms = await svc.get('/llms.txt');
     assert.strictEqual(llms.status, 200);
