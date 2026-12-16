@@ -25,14 +25,14 @@ table { border-collapse: collapse; width: 100%; font-size: .92rem; }
 th, td { text-align: left; vertical-align: top; padding: 7px 9px; border-bottom: 1px solid var(--border, #1f2d47); }
 th { color: var(--text-secondary, #96a7c2); font-weight: 600; }
 .badge { display: inline-block; font-size: .75rem; padding: 0 8px; border-radius: 999px; border: 1px solid var(--border-light, #2c3d5c); white-space: nowrap; line-height: 1.6; }
-.badge.ok { border-color: var(--success, #22c55e); color: var(--success-text, var(--success, #22c55e)); }
-.badge.info { border-color: var(--info, #38bdf8); color: var(--info-text, var(--info, #38bdf8)); }
-.badge.warn { border-color: var(--warning, #f59e0b); color: var(--warning-text, var(--warning, #f59e0b)); }
-.badge.bad { border-color: var(--error, #ef4444); color: var(--error-text, var(--error, #ef4444)); }
+.badge.ok { border-color: color-mix(in srgb, var(--success, #22c55e) 45%, transparent); color: var(--success-text, var(--success, #22c55e)); }
+.badge.info { border-color: color-mix(in srgb, var(--info, #38bdf8) 45%, transparent); color: var(--info-text, var(--info, #38bdf8)); }
+.badge.warn { border-color: color-mix(in srgb, var(--warning, #f59e0b) 45%, transparent); color: var(--warning-text, var(--warning, #f59e0b)); }
+.badge.bad { border-color: color-mix(in srgb, var(--error, #ef4444) 45%, transparent); color: var(--error-text, var(--error, #ef4444)); }
 .notice { border-left: 3px solid var(--info, #38bdf8); padding: 8px 12px; margin: 12px 0; background: var(--bg-card, #131c2e); border-radius: 0 8px 8px 0; }
-.notice.ok { border-left-color: var(--success, #22c55e); }
-.notice.warn { border-left-color: var(--warning, #f59e0b); }
-.notice.bad { border-left-color: var(--error, #ef4444); }
+.notice.ok { border-left-color: color-mix(in srgb, var(--success, #22c55e) 60%, transparent); }
+.notice.warn { border-left-color: color-mix(in srgb, var(--warning, #f59e0b) 60%, transparent); }
+.notice.bad { border-left-color: color-mix(in srgb, var(--error, #ef4444) 60%, transparent); }
 button { font: inherit; cursor: pointer; }
 form.inline { display: inline; }
 /* A small settings form in rows: the choice, an optional checkbox on its own line, then Save (12-09, UI note #291: on
