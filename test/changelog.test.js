@@ -20,4 +20,20 @@ assert.ok(!out.includes('&lt;ul&gt;') && !out.includes('&amp;#39;'), `a list is 
 assert.ok(out.includes('&lt;script&gt;') && !out.includes('<script>'), 'what the changelog says is still text');
 assert.match(out, /<h2>2026-11-01 — the condition in words<\/h2>/);
 assert.match(out, /<p>A paragraph after the list\.<\/p>/);
+// A wrapped line continues its list item or paragraph (12-16, UI note #1284: fragments such as "a" and "webhook source"
+// stood outside the list as paragraphs of their own).
+const wrapped = String(renderMarkdown([
+    '## 2026-12-16',
+    '',
+    '- **A schedule source** re-reads its page every',
+    '  15 minutes, as it is for a cadence; a',
+    '  webhook source waits for its call.',
+    '- Second item.',
+    '',
+    'A paragraph that wraps',
+    'onto a second line.',
+].join('\n')));
+assert.ok(wrapped.includes('<li><strong>A schedule source</strong> re-reads its page every 15 minutes, as it is for a cadence; a webhook source waits for its call.</li>'), wrapped);
+assert.ok(!/<p>(?:a|webhook source[^<]*)<\/p>/.test(wrapped), 'no fragment stands alone');
+assert.ok(wrapped.includes('<p>A paragraph that wraps onto a second line.</p>'), 'one paragraph, not two');
 console.log('changelog: all checks passed');
