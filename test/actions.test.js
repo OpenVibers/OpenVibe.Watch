@@ -403,6 +403,8 @@ t('server/actor.js asks Actor as Watch, for the owner, once', async () => {
         ['http://127.0.0.1:4950', 'openvibe.actor', `/api/v1/me/agents/${agentId}/run`, 0]);
     assert.deepStrictEqual(calls[2].headers, { 'X-OV-Subject': person.sub });
     assert.deepStrictEqual(calls[2].json, { input: 'hello' });
+    await createActorTasks(client, { baseUrl: 'x' }).runAgent({ subjectId: person.sub, agentId, input: 'hello', idempotencyKey: 'watch.r.2' });
+    assert.deepStrictEqual(calls[3].json, { input: 'hello', idempotency_key: 'watch.r.2' });
 });
 
 t('actor-agent validation checks id, note and person ownership', async () => {
@@ -453,6 +455,53 @@ t('actor-agent sends note and bounded firing context, records its task, and clas
         }
     }
     actorMode = 'ok';
+});
+
+t('an agent delivery reuses its firing key after a lost reply, but not on the next firing', async () => {
+    const w = await create(person, { action: [{ kind: 'actor-agent', agent_id: agentId }] });
+    const original = actor.runAgent;
+    const calls = [];
+    try {
+        actor.runAgent = async (req) => {
+            calls.push(req.idempotencyKey);
+            if (calls.length === 1) throw Object.assign(new Error('lost reply'), { code: 'ECONNRESET' });
+            return { id: 'tsk_ACK' };
+        };
+        await fire(w);
+        assert.strictEqual((await svc.actions.tick()).retried, 1);
+        await svc.db.prepare('UPDATE action_runs SET next_attempt_at = 0 WHERE watch_id = ?').run(w.id);
+        assert.strictEqual((await svc.actions.tick()).sent, 1);
+        await fire(w);
+        assert.strictEqual((await svc.actions.tick()).sent, 1);
+        const [a, b] = await acts(w.id);
+        assert.deepStrictEqual(calls, [`watch.${a.check_run_id}.0`, `watch.${a.check_run_id}.0`, `watch.${b.check_run_id}.0`]);
+        assert.notStrictEqual(calls[1], calls[2]);
+    } finally {
+        actor.runAgent = original;
+    }
+});
+
+t('deleting a watch before agent dispatch skips it, as does a vanished Actor trigger', async () => {
+    const action = [{ kind: 'actor-agent', agent_id: agentId }];
+    const gone = await create(person, { action });
+    await fire(gone);
+    await svc.registry.remove(gone.id, person);
+    const before = tasks.length;
+    assert.strictEqual((await svc.actions.tick()).skipped, 1);
+    assert.strictEqual(tasks.length, before, 'never sent to Actor');
+    assert.strictEqual((await acts(gone.id))[0].state, 'skipped');
+
+    const live = await create(person, { action });
+    const original = actor.runAgent;
+    try {
+        actor.runAgent = async () => { throw Object.assign(new Error('removed'), { status: 404, code: 'actor.trigger.not_found' }); };
+        await fire(live);
+        assert.strictEqual((await svc.actions.tick()).skipped, 1);
+        assert.match((await acts(live.id))[0].last_error, /actor\.trigger\.not_found/);
+        assert.strictEqual((await svc.registry.get(live.id, person)).status, 'active', 'never pause an unrelated replacement');
+    } finally {
+        actor.runAgent = original;
+    }
 });
 
 t('a routine that is over stops its own subscription, without a person\'s token', async () => {
