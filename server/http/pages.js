@@ -635,8 +635,8 @@ ${field('The coding task', html`<textarea id="${idOf('codes_brief')}" name="code
             : null;
         const hero = showcase.hero({
             eyebrow: 'OpenVibe.Watch · pages, feeds, APIs and webhooks',
-            title: 'Know the moment it changes.',
-            accent: 'Checked politely, never guessed.',
+            title: 'Watch a web page, feed or API',
+            accent: 'and get an alert when the information you care about changes.',
             lede: 'Give Watch a page, a feed or a JSON API, or pick something on OpenVibe such as a channel going live. Say which value you care about and when to tell you. It checks on the cadence you pick, or wakes the moment an event or a webhook arrives, keeps what every check found, and tells you when your condition fires.',
             actions: signedIn(req)
                 ? [{ label: 'New watch', href: '/watches/new?template=page', primary: true }, { label: 'Your watches', href: '/watches' }]
@@ -1347,6 +1347,7 @@ ${table(['State', 'In plain words'], [
         title: 'What shipped on OpenVibe.Watch',
         description: 'OpenVibe.Watch’s own changelog: what each release added.',
         body: html`<h1>What shipped on OpenVibe.Watch</h1>
+<p>What shipped on OpenVibe.Watch, newest first.</p>
 <div class="changelog">${changelog.body()}</div>`,
     }));
 
