@@ -671,7 +671,7 @@ ${field('The coding task', html`<textarea id="${idOf('codes_brief')}" name="code
 ${raw(showcase.features({
                 id: 'start',
                 title: 'Start with one of these',
-                lede: 'Each opens the form filled in for that kind of watch; change anything before you save it.',
+                lede: `Each opens the form filled in for that kind of watch; change anything before you save it.${signedIn(req) ? '' : ' Sign in to use a template.'}`,
                 items: TEMPLATE_NAMES.map((n) => ({ icon: ICONS[n] || 'ov:bell', title: TEMPLATES[n].card, text: TEMPLATES[n].cardBlurb, href: `/watches/new?template=${n}` })),
             }))}
 ${channels.length ? html`<section class="sc-sec" aria-labelledby="h-live"><div class="hm-head"><h2 id="h-live">Know when a channel goes live</h2><a class="hm-more" href="https://openvibe.live/">OpenVibe.Live</a></div>
