@@ -566,7 +566,7 @@ ${field('Name', html`<input type="text" id="${idOf('name')}" name="name" value="
 <p class="muted small">There is no address to give: when you save it, Watch shows this watch’s own webhook address and its secret, once. Put both in the sender’s webhook settings.</p>
 </fieldset>`
             : html`<fieldset><legend>What to watch</legend>
-${field('Name', html`<input type="text" id="${idOf('name')}" name="name" value="${fields.name}" maxlength="120" placeholder="e.g. Laptop price at the usual shop">`, { name: 'name', error: errors.name, hint: 'Optional. Without one, Watch names it after the address.' })}
+${field('Name', html`<input type="text" id="${idOf('name')}" name="name" value="${fields.name}" maxlength="120" placeholder="${template === 'feed' ? 'e.g. New project releases' : template === 'json' ? 'e.g. New release tag in the JSON' : 'e.g. Laptop price at the usual shop'}">`, { name: 'name', error: errors.name, hint: 'Optional. Without one, Watch names it after the address.' })}
 ${field('Address', html`<input type="url" id="${idOf('url')}" name="url" value="${fields.url}" maxlength="2000" required placeholder="https://…">`, { name: 'url', error: errors.url, hint: html`This is ${t.kindWords}, fetched with the site’s own ETag/Last-Modified when it gives one.` })}
 </fieldset>`;
         return html`<form class="watch-form" method="post" action="${action}">
