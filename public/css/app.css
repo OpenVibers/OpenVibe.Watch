@@ -108,3 +108,8 @@ ul.facts li strong { display: block; margin-bottom: 4px; color: var(--text-prima
 /* Intros are never clamped on a phone: they wrap (design rule never-hide-content; UI notes 274 and 153, 12-09). */
 /* Design rule 201 (the owner, 11-14): a page starts within 12 px of the bar, 8 px on a phone. */
 @media (max-width: 640px) { .page { padding-top: 8px; } }
+
+@media (pointer: coarse) {
+  .btn { min-height: 44px; }
+  .watch-form select, .card select { min-height: 44px; }
+}
