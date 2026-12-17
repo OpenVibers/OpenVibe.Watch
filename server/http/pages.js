@@ -760,7 +760,7 @@ ${summary ? html`<section class="sc-sec" aria-labelledby="h-yours"><h2 id="h-you
 <form method="post" action="/watches/defaults" class="rows"><label>Who can open a new watch <select name="audience">${defaultOptions}</select></label>
 <label class="check-row"><input type="checkbox" name="apply_all" value="1"> Apply to all my existing watches</label><div><button class="btn" type="submit">Save</button></div></form>
 <p class="muted small">A watch's Share button changes just that one. Your watches are never listed; a shared watch is readable only by whoever holds the link or the people you add.</p></section>
-${table(['Name', 'Source', 'Condition', 'Status', 'Last check', 'Last value', 'Next due'], watchRows, { empty: 'You have no watches yet. Start with one of the four kinds on the home page.' })}
+${table(['Name', 'Source', 'Condition', 'Status', 'Last check', 'Last value', 'Next due'], watchRows, { empty: html`You have no watches yet. Start with <a href="/#start">one of the watch templates</a>.` })}
 <nav class="pager" aria-label="Pages">
 ${before ? html`<a class="btn" href="/watches">Newest first</a>` : ''}
 ${older ? html`<a class="btn" href="${older}">Older watches</a>` : html`<span class="muted">That is every watch here.</span>`}
