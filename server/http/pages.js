@@ -1335,7 +1335,7 @@ ${table(['State', 'In plain words'], [
 <h2>What is honest about it</h2>
 <ul>
 <li>A value the source did not state is <code>null</code>; Watch never invents one, and an absent value stays absent.</li>
-<li>A failed check is a recorded state, never a silent skip: it shows as failed with its reason and records no observation.</li>
+<li>A failed check appears in history without a new value; it is never a silent skip.</li>
 <li>A site that is unavailable is retried with backoff, not hammered.</li>
 <li>Run and an AI reading are not offered in the form, because Watch will not pretend to check what it cannot. Event, webhook and Link watches are.</li>
 </ul>
