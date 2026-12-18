@@ -403,6 +403,8 @@ t('server/actor.js asks Actor as Watch, for the owner, once', async () => {
         ['http://127.0.0.1:4950', 'openvibe.actor', `/api/v1/me/agents/${agentId}/run`, 0]);
     assert.deepStrictEqual(calls[2].headers, { 'X-OV-Subject': person.sub });
     assert.deepStrictEqual(calls[2].json, { input: 'hello' });
+    await createActorTasks(client, { baseUrl: 'x' }).runAgent({ subjectId: person.sub, agentId, input: 'hello', idempotencyKey: 'watch.r.2' });
+    assert.deepStrictEqual(calls[3].json, { input: 'hello', idempotency_key: 'watch.r.2' });
 });
 
 t('actor-agent validation checks id, note and person ownership', async () => {
@@ -453,6 +455,153 @@ t('actor-agent sends note and bounded firing context, records its task, and clas
         }
     }
     actorMode = 'ok';
+});
+
+t('an agent delivery reuses its firing key after a lost reply, but not on the next firing', async () => {
+    const w = await create(person, { action: [{ kind: 'actor-agent', agent_id: agentId }] });
+    const original = actor.runAgent;
+    const calls = [];
+    try {
+        actor.runAgent = async (req) => {
+            calls.push(req.idempotencyKey);
+            if (calls.length === 1) throw Object.assign(new Error('lost reply'), { code: 'ECONNRESET' });
+            return { id: 'tsk_ACK' };
+        };
+        await fire(w);
+        assert.strictEqual((await svc.actions.tick()).retried, 1);
+        await svc.db.prepare('UPDATE action_runs SET next_attempt_at = 0 WHERE watch_id = ?').run(w.id);
+        assert.strictEqual((await svc.actions.tick()).sent, 1);
+        await fire(w);
+        assert.strictEqual((await svc.actions.tick()).sent, 1);
+        const [a, b] = await acts(w.id);
+        assert.deepStrictEqual(calls, [`watch.${a.check_run_id}.0`, `watch.${a.check_run_id}.0`, `watch.${b.check_run_id}.0`]);
+        assert.notStrictEqual(calls[1], calls[2]);
+    } finally {
+        actor.runAgent = original;
+    }
+});
+
+t('deleting a watch before agent dispatch skips it, as does a vanished Actor trigger', async () => {
+    const action = [{ kind: 'actor-agent', agent_id: agentId }];
+    const gone = await create(person, { action });
+    await fire(gone);
+    await svc.registry.remove(gone.id, person);
+    const before = tasks.length;
+    assert.strictEqual((await svc.actions.tick()).skipped, 1);
+    assert.strictEqual(tasks.length, before, 'never sent to Actor');
+    assert.strictEqual((await acts(gone.id))[0].state, 'skipped');
+
+    const live = await create(person, { action });
+    const original = actor.runAgent;
+    try {
+        actor.runAgent = async () => { throw Object.assign(new Error('removed'), { status: 404, code: 'actor.trigger.not_found' }); };
+        await fire(live);
+        assert.strictEqual((await svc.actions.tick()).skipped, 1);
+        assert.match((await acts(live.id))[0].last_error, /actor\.trigger\.not_found/);
+        assert.strictEqual((await svc.registry.get(live.id, person)).status, 'active', 'never pause an unrelated replacement');
+    } finally {
+        actor.runAgent = original;
+    }
+});
+
+t('the Actor transport rechecks deletion after a cold token and after a 401 refresh', async () => {
+    const { createClient } = require('openvibe-sdk/core');
+    const { createActorTasks } = require('../server/actor');
+    for (const holdToken of [1, 2]) {
+        const w = await create(person, { action: [{ kind: 'actor-agent', agent_id: agentId }] });
+        await fire(w);
+        let startToken, releaseToken;
+        const atToken = new Promise((resolve) => { startToken = resolve; });
+        const tokenBarrier = new Promise((resolve) => { releaseToken = resolve; });
+        let tokenGets = 0, invalidations = 0;
+        const tokenProvider = {
+            async getToken({ audience }) {
+                assert.strictEqual(audience, 'openvibe.actor');
+                const n = ++tokenGets;
+                if (n === holdToken) { startToken(); await tokenBarrier; }
+                return `fixture-token-${n}`;
+            },
+            invalidate() { invalidations++; },
+        };
+        const calls = [];
+        const client = createClient({ tokenProvider, fetch: async (url, init) => {
+            calls.push({ url, authorization: init.headers.get('authorization'), body: JSON.parse(init.body) });
+            return holdToken === 2 && calls.length === 1
+                ? Response.json({ code: 'actor.auth.rejected' }, { status: 401 })
+                : Response.json({ id: 'tsk_SHOULD_NOT_START' }, { status: 201 });
+        } });
+        const original = actor.runAgent;
+        actor.runAgent = createActorTasks(client, { baseUrl: 'https://actor.example.invalid', tokenProvider }).runAgent;
+        let tick;
+        try {
+            tick = svc.actions.tick();
+            await Promise.race([atToken, tick.then(() => { throw new Error('delivery ended before waiting for the token'); })]);
+            await svc.registry.remove(w.id, person);
+            releaseToken();
+            assert.strictEqual((await tick).skipped, 1);
+            assert.strictEqual(calls.length, holdToken - 1, 'no POST with a token obtained after deletion');
+            assert.strictEqual(invalidations, holdToken - 1, '401 refresh is tried once, but deletion vetoes the replacement send');
+            if (calls.length) {
+                assert.strictEqual(calls[0].authorization, 'Bearer fixture-token-1');
+                assert.match(calls[0].body.idempotency_key, /^watch\.ckr_.*\.0$/);
+            }
+            const [row] = await acts(w.id);
+            assert.deepStrictEqual([row.state, Number(row.attempts)], ['skipped', 1]);
+            assert.match(row.last_error, /watch\.action_deleted/);
+        } finally {
+            releaseToken();
+            if (tick) await tick;
+            actor.runAgent = original;
+        }
+    }
+});
+
+t('deletion after a lost Actor reply keeps the prior outcome unconfirmed and never sends again', async () => {
+    const w = await create(person, { action: [{ kind: 'actor-agent', agent_id: agentId }] });
+    const original = actor.runAgent;
+    let sends = 0;
+    try {
+        actor.runAgent = async () => {
+            sends++;
+            throw Object.assign(new Error('the reply was lost after the remote receipt could commit'), { code: 'ECONNRESET' });
+        };
+        await fire(w);
+        assert.strictEqual((await svc.actions.tick()).retried, 1);
+        await svc.registry.remove(w.id, person);
+        await svc.db.prepare('UPDATE action_runs SET next_attempt_at = 0 WHERE watch_id = ?').run(w.id);
+        const retired = await svc.actions.tick();
+        assert.deepStrictEqual(retired, { sent: 0, skipped: 0, retried: 0, failed: 1 });
+        const [row] = await acts(w.id);
+        assert.deepStrictEqual([row.state, Number(row.attempts)], ['failed', 2]);
+        assert.match(row.last_error, /watch\.action_delivery_unconfirmed:.*earlier attempt may already have started/);
+        assert.strictEqual(sends, 1);
+        assert.strictEqual((await svc.actions.tick()).retried, 0);
+        assert.strictEqual(sends, 1);
+    } finally {
+        actor.runAgent = original;
+    }
+});
+
+t('an Actor transport 429 retries without abandoning the firing receipt', async () => {
+    const w = await create(person, { action: [{ kind: 'actor-agent', agent_id: agentId }] });
+    const original = actor.runAgent;
+    const keys = [];
+    try {
+        actor.runAgent = async ({ idempotencyKey }) => {
+            keys.push(idempotencyKey);
+            if (keys.length === 1) throw Object.assign(new Error('temporarily rate limited'), { status: 429, code: 'rate_limited' });
+            return { id: 'tsk_REPLAY' };
+        };
+        await fire(w);
+        assert.strictEqual((await svc.actions.tick()).retried, 1);
+        await svc.db.prepare('UPDATE action_runs SET next_attempt_at = 0 WHERE watch_id = ?').run(w.id);
+        assert.strictEqual((await svc.actions.tick()).sent, 1);
+        assert.strictEqual(keys.length, 2);
+        assert.strictEqual(keys[0], keys[1]);
+        assert.strictEqual((await acts(w.id))[0].last_error, 'Actor task tsk_REPLAY');
+    } finally {
+        actor.runAgent = original;
+    }
 });
 
 t('a routine that is over stops its own subscription, without a person\'s token', async () => {
