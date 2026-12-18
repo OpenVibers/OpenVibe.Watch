@@ -11,8 +11,6 @@
   the streak and arms it again. A routine's action then reaches Actor with `watch_id` and the Actor `trigger_id` from
   the watch's `actor_trigger` label, so the run links back to its card.
 
-What shipped on OpenVibe.Watch, newest first. The plan is T18 ("Watch complete"); each entry names
-the step it landed.
 
 ## 2026-11-06 — the chat apps' checks come from the SDK (agent plan A4)
 

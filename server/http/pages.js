@@ -566,7 +566,7 @@ ${field('Name', html`<input type="text" id="${idOf('name')}" name="name" value="
 <p class="muted small">There is no address to give: when you save it, Watch shows this watch’s own webhook address and its secret, once. Put both in the sender’s webhook settings.</p>
 </fieldset>`
             : html`<fieldset><legend>What to watch</legend>
-${field('Name', html`<input type="text" id="${idOf('name')}" name="name" value="${fields.name}" maxlength="120" placeholder="e.g. Laptop price at the usual shop">`, { name: 'name', error: errors.name, hint: 'Optional. Without one, Watch names it after the address.' })}
+${field('Name', html`<input type="text" id="${idOf('name')}" name="name" value="${fields.name}" maxlength="120" placeholder="${template === 'feed' ? 'e.g. New project releases' : template === 'json' ? 'e.g. New release tag in the JSON' : 'e.g. Laptop price at the usual shop'}">`, { name: 'name', error: errors.name, hint: 'Optional. Without one, Watch names it after the address.' })}
 ${field('Address', html`<input type="url" id="${idOf('url')}" name="url" value="${fields.url}" maxlength="2000" required placeholder="https://…">`, { name: 'url', error: errors.url, hint: html`This is ${t.kindWords}, fetched with the site’s own ETag/Last-Modified when it gives one.` })}
 </fieldset>`;
         return html`<form class="watch-form" method="post" action="${action}">
@@ -635,8 +635,8 @@ ${field('The coding task', html`<textarea id="${idOf('codes_brief')}" name="code
             : null;
         const hero = showcase.hero({
             eyebrow: 'OpenVibe.Watch · pages, feeds, APIs and webhooks',
-            title: 'Know the moment it changes.',
-            accent: 'Checked politely, never guessed.',
+            title: 'Watch a web page, feed or API',
+            accent: 'and get an alert when the information you care about changes.',
             lede: 'Give Watch a page, a feed or a JSON API, or pick something on OpenVibe such as a channel going live. Say which value you care about and when to tell you. It checks on the cadence you pick, or wakes the moment an event or a webhook arrives, keeps what every check found, and tells you when your condition fires.',
             actions: signedIn(req)
                 ? [{ label: 'New watch', href: '/watches/new?template=page', primary: true }, { label: 'Your watches', href: '/watches' }]
@@ -671,7 +671,7 @@ ${field('The coding task', html`<textarea id="${idOf('codes_brief')}" name="code
 ${raw(showcase.features({
                 id: 'start',
                 title: 'Start with one of these',
-                lede: 'Each opens the form filled in for that kind of watch; change anything before you save it.',
+                lede: `Each opens the form filled in for that kind of watch; change anything before you save it.${signedIn(req) ? '' : ' Sign in to use a template.'}`,
                 items: TEMPLATE_NAMES.map((n) => ({ icon: ICONS[n] || 'ov:bell', title: TEMPLATES[n].card, text: TEMPLATES[n].cardBlurb, href: `/watches/new?template=${n}` })),
             }))}
 ${channels.length ? html`<section class="sc-sec" aria-labelledby="h-live"><div class="hm-head"><h2 id="h-live">Know when a channel goes live</h2><a class="hm-more" href="https://openvibe.live/">OpenVibe.Live</a></div>
@@ -760,7 +760,7 @@ ${summary ? html`<section class="sc-sec" aria-labelledby="h-yours"><h2 id="h-you
 <form method="post" action="/watches/defaults" class="rows"><label>Who can open a new watch <select name="audience">${defaultOptions}</select></label>
 <label class="check-row"><input type="checkbox" name="apply_all" value="1"> Apply to all my existing watches</label><div><button class="btn" type="submit">Save</button></div></form>
 <p class="muted small">A watch's Share button changes just that one. Your watches are never listed; a shared watch is readable only by whoever holds the link or the people you add.</p></section>
-${table(['Name', 'Source', 'Condition', 'Status', 'Last check', 'Last value', 'Next due'], watchRows, { empty: 'You have no watches yet. Start with one of the four kinds on the home page.' })}
+${table(['Name', 'Source', 'Condition', 'Status', 'Last check', 'Last value', 'Next due'], watchRows, { empty: html`You have no watches yet. Start with <a href="/#start">one of the watch templates</a>.` })}
 <nav class="pager" aria-label="Pages">
 ${before ? html`<a class="btn" href="/watches">Newest first</a>` : ''}
 ${older ? html`<a class="btn" href="${older}">Older watches</a>` : html`<span class="muted">That is every watch here.</span>`}
@@ -1335,7 +1335,7 @@ ${table(['State', 'In plain words'], [
 <h2>What is honest about it</h2>
 <ul>
 <li>A value the source did not state is <code>null</code>; Watch never invents one, and an absent value stays absent.</li>
-<li>A failed check is a recorded state, never a silent skip; a failed check records no observation.</li>
+<li>A failed check appears in history without a new value; it is never a silent skip.</li>
 <li>A site that is unavailable is retried with backoff, not hammered.</li>
 <li>Run and an AI reading are not offered in the form, because Watch will not pretend to check what it cannot. Event, webhook and Link watches are.</li>
 </ul>
@@ -1347,6 +1347,7 @@ ${table(['State', 'In plain words'], [
         title: 'What shipped on OpenVibe.Watch',
         description: 'OpenVibe.Watch’s own changelog: what each release added.',
         body: html`<h1>What shipped on OpenVibe.Watch</h1>
+<p>What shipped on OpenVibe.Watch, newest first.</p>
 <div class="changelog">${changelog.body()}</div>`,
     }));
 
