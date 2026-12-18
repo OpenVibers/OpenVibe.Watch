@@ -377,18 +377,29 @@ function createActions({ db, config, notifications = null, post = null, actor = 
     }
 
     async function deliverActorAgent(row, request) {
-        // A batch can have been leased before a person deleted the watch. Recheck at dispatch,
-        // including for standalone agent actions which have no Actor trigger card to check.
-        if (!(await st.liveWatch.get(row.watch_id))) return { state: 'skipped', error: 'watch.action_deleted: the watch was removed before this attempt' };
-        if (!actor) throw Object.assign(new Error('Actor delivery is not configured in this process'), { code: 'actor_unconfigured' });
+        // Check before starting and again after obtaining the Actor token, including for
+        // standalone actions that have no trigger card for Actor to check.
+        const deleted = new Error('The watch was removed before this attempt');
+        const beforeDispatch = async () => {
+            if (!(await st.liveWatch.get(row.watch_id))) throw deleted;
+        };
         try {
+            await beforeDispatch();
+            if (!actor) throw Object.assign(new Error('Actor delivery is not configured in this process'), { code: 'actor_unconfigured' });
             const task = await actor.runAgent({
                 subjectId: row.owner_sub, agentId: request.agent_id, input: request.input,
                 watchId: request.watch_id || null, triggerId: request.trigger_id || null,
-                idempotencyKey: `watch.${row.check_run_id}.${row.action_index}`,
+                idempotencyKey: `watch.${row.check_run_id}.${row.action_index}`, beforeDispatch,
             });
             return { state: 'sent', error: `Actor task ${task.id || '(no id)'}` };
         } catch (err) {
+            if (err === deleted) {
+                // A prior lease may have sent the request and lost Actor's reply. Do not POST
+                // to discover its outcome after deletion: a missing receipt would start work.
+                return Number(row.attempts) > 0
+                    ? { state: 'failed', error: 'watch.action_delivery_unconfirmed: the watch was removed; an earlier attempt may already have started the agent. No further attempts.' }
+                    : { state: 'skipped', error: 'watch.action_deleted: the watch was removed before this attempt' };
+            }
             // The routine is over (a goal reached its check, or Actor paused it): nothing will run again, so this
             // subscription stops checking. Actor cannot pause a watch for the person (only the person's own token
             // reaches Watch), so Watch stops itself on the first delivery it refuses for that reason.
@@ -399,6 +410,8 @@ function createActions({ db, config, notifications = null, post = null, actor = 
             if (err && err.status === 404 && err.code === 'actor.trigger.not_found') return { state: 'skipped', error: 'watch.action_routine_over: actor.trigger.not_found' };
             if (err && err.status === 409 && err.code === 'actor.idempotency.conflict') return { state: 'failed', error: 'watch.action_refused: actor.idempotency.conflict' };
             if (err && err.status === 404 && err.code === 'actor.agent.not_found') return { state: 'failed', error: `watch.action_refused: ${err.code}: this agent was not found for the watch owner` };
+            // A transport limiter is transient, unlike Actor's business limit/allowance refusal.
+            if (err && err.status === 429 && err.code === 'rate_limited') throw err;
             if (err && (err.status === 429 || err.status === 400 || err.status === 422 || (err.status === 403 && /(?:limit|free.tier|over_tier)/i.test(String(err.code || ''))))) {
                 return { state: 'failed', error: `watch.action_refused: ${err.code || err.status}: ${String(err.detail || err.message || '').slice(0, 200)}` };
             }

@@ -63,9 +63,12 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
     // Actions of fired watches (plan T18 step 4): notifications go to the owner through Network with Watch's own
     // client-credentials token; without the client secret they wait (actions.status() says delivery is off).
     // Actor tasks (step 6) and Run jobs (project delegation) use the same client and token provider (a token per audience).
-    const client = config.oauth.clientSecret
+    const tokenProvider = config.oauth.clientSecret
+        ? createServiceTokenClient({ network: config.networkInternalUrl, clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret, fetch: fetchImpl })
+        : null;
+    const client = tokenProvider
         ? createClient({
-            tokenProvider: createServiceTokenClient({ network: config.networkInternalUrl, clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret, fetch: fetchImpl }),
+            tokenProvider,
             baseUrls: { network: config.networkInternalUrl, actor: config.actions.actorUrl, run: config.actions.runUrl, codes: config.actions.codesUrl, bot: config.actions.botUrl }, fetch: fetchImpl,
         })
         : null;
@@ -88,7 +91,7 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
     const codesForUsage = givenCodes || (client ? createCodesTasks(client, { baseUrl: config.actions.codesUrl }) : null);
     const carriers = createCarriers({ fetcher: spacedFetcher(fetcher, spacer), config, log, machines, projectSecrets, codes: codesForUsage, now });
     const notifications = client ? createNotificationsClient(client) : null;
-    const actorTasks = client ? createActorTasks(client, { baseUrl: config.actions.actorUrl }) : null;
+    const actorTasks = client ? createActorTasks(client, { baseUrl: config.actions.actorUrl, tokenProvider }) : null;
     // Webhook actions leave through the same guard as every fetch (server/net/post.js).
     const post = givenPost || createPoster({ guard, userAgent: config.fetch.userAgent, timeoutMs: config.actions.webhookTimeoutMs });
     const runJobs = client ? createRunJobs(client, { baseUrl: config.actions.runUrl }) : null;
