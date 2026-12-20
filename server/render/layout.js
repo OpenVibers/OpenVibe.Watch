@@ -73,10 +73,11 @@ function renderPage(o) {
     return shell.page({
         name: SITE_NAME,
         lang: 'en',
-        title: o.title || `${SITE_NAME}: ${TAGLINE}`,
+        title: o.title || `${TAGLINE.replace(/\.$/, '')} · ${SITE_NAME}`,
         titleSuffix: o.title ? ` · ${SITE_NAME}` : '',
         siteName: SITE_NAME,
-        description: o.description || `${SITE_NAME} — ${TAGLINE}`,
+        // The one shared home summary (discovery DESCRIPTION, pinned by test).
+        description: o.description || 'Get told when a page, a price, a feed or an API changes, or when a channel goes live. Watch checks politely on your schedule and keeps every check.',
         canonical,
         // The head names the page's own Markdown twin (openvibe-shared/agent-layer).
         agentLayer: true,
