@@ -1,0 +1,142 @@
+'use strict';
+/**
+ * The link health of the term registry (plan-link-graph-1218.md, piece 7: "OpenVibe.Watch checks term targets
+ * weekly"). A term points at a page on OpenVibe - a site, a docs page, a tool, a Wiki article - and a term that
+ * points at a page that is gone is a link that lies to a reader and to a search engine. This module is the check:
+ * it reads the registry and answers which targets do not answer.
+ *
+ *   const { readRegistry, checkTargets } = require('./terms');
+ *   const registry = await readRegistry({ url: 'https://openvibe.network', fetchImpl });
+ *   const health = await checkTargets({ terms: registry?.terms || [], fetchImpl });
+ *   health.checked            how many targets were asked
+ *   health.broken             [{ id, label, url, status }]  the ones that did not answer
+ *   health.refused            [{ id, label, url, why }]     the ones that were never asked (not a public https page)
+ *
+ * The rules:
+ * - **Only our own public pages are asked.** A target must be an https page on a public host. A plain http page,
+ *   a private address (the ranges Watch's own outbound guard blocks, loopback and private v4 and v6 alike) and a
+ *   name that is not a public one - none of them is asked, and none of them is called broken: it is refused, with the
+ *   reason, so a bad row in the registry is visible and never fetched. A public *name* is asked here; a name that
+ *   answers with a private address is the guard's job at connect time, and this module does not pretend otherwise.
+ * - **One request at a time, gently.** A link check is a visit to someone's own page: the targets are asked one
+ *   after another, never in a burst, and each one with a short timeout.
+ * - **A page that answers is healthy.** A redirect is healthy (the target moved, the link still works); a 404 or a
+ *   500 is broken; a page that cannot be reached at all is broken with the status 0.
+ * - **Nothing about a person.** The registry carries sites and pages, never people, and this module only ever
+ *   reports the term's id, its label and its url.
+ */
+const net = require('node:net');
+
+const REGISTRY_PATH = '/api/v1/terms';
+const DEFAULT_TIMEOUT_MS = 8000;
+
+// The addresses that are never ours to fetch: the same list Watch's own outbound guard blocks (server/net/guard.js),
+// so a link check can never be the thing that reaches inside the network.
+const blocked = new net.BlockList();
+for (const [addr, prefix] of [
+    ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+    ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
+    ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+]) blocked.addSubnet(addr, prefix, 'ipv4');
+for (const [addr, prefix] of [
+    ['::', 128], ['::1', 128], ['100::', 64], ['2001:db8::', 32], ['2001::', 23],
+    ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
+]) blocked.addSubnet(addr, prefix, 'ipv6');
+
+const PRIVATE_NAME = /^(?:localhost$|.*\.localhost$|.*\.local$|.*\.internal$|.*\.home\.arpa$)/i;
+
+/**
+ * Whether a host is an address of ours to refuse: a private address (in the blocked ranges above) or a name
+ * that is not a public one. A public name is allowed here - it is the guard at connect time that refuses a name
+ * that answers with a private address, and this module never pretends to do that job.
+ */
+function privateHost(hostname) {
+    let host = String(hostname || '').toLowerCase();
+    if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host);
+    if (mapped) host = mapped[1];
+    if (PRIVATE_NAME.test(host)) return true;
+    const family = net.isIP(host);
+    if (!family) return false;
+    return blocked.check(host, family === 4 ? 'ipv4' : 'ipv6');
+}
+
+/** A target we are willing to ask. */
+function allowed(url) {
+    let target;
+    try {
+        target = new URL(String(url || '').trim());
+    } catch {
+        return { ok: false, why: 'not an address' };
+    }
+    if (target.protocol !== 'https:') return { ok: false, why: 'not https' };
+    if (target.username || target.password) return { ok: false, why: 'carries credentials' };
+    const host = target.hostname.toLowerCase();
+    if (!host) return { ok: false, why: 'not a public host' };
+    if (privateHost(host)) return { ok: false, why: 'not a public host' };
+    return { ok: true, url: target.toString() };
+}
+
+/**
+ * The registry, or null when it cannot be read. The registry is public and versioned; a version that changed
+ * since the last read is the caller's business, this only reads it.
+ */
+async function readRegistry({ url, fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+    let base;
+    try {
+        base = new URL(String(url || '').replace(/\/$/, ''));
+    } catch {
+        return null;
+    }
+    if (base.protocol !== 'https:' && !(base.protocol === 'http:' && (base.hostname === '127.0.0.1' || base.hostname === 'localhost'))) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const res = await fetchImpl(base.origin + REGISTRY_PATH, { signal: controller.signal, headers: { accept: 'application/json' } });
+        if (!res || res.status !== 200) return null;
+        const body = await res.json();
+        const terms = Array.isArray(body?.terms) ? body.terms : null;
+        return terms ? { version: body.version ?? null, terms } : null;
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * Ask every target, one after another. The terms are asked in the order the registry gives them, and each answer
+ * is recorded before the next target is asked.
+ */
+async function checkTargets({ terms = [], fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, now = () => Date.now(), log = null } = {}) {
+    const out = { checked: 0, broken: [], refused: [], at: now() };
+    const list = Array.isArray(terms) ? terms : [];
+    for (const term of list) {
+        const id = String(term?.id || '').trim();
+        const label = String(term?.label || '').trim();
+        if (!id) continue;
+        const verdict = allowed(term?.url);
+        if (!verdict.ok) {
+            out.refused.push({ id, label, url: term?.url ?? null, why: verdict.why });
+            continue;
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        let status = 0;
+        try {
+            const res = await fetchImpl(verdict.url, { method: 'GET', redirect: 'manual', signal: controller.signal, headers: { 'user-agent': 'OpenVibe.Watch term link check' } });
+            status = Number(res?.status) || 0;
+        } catch (err) {
+            status = 0;
+            if (log) log.warn(`[terms] ${verdict.url}: ${err.message}`);
+        } finally {
+            clearTimeout(timer);
+        }
+        out.checked += 1;
+        const healthy = status >= 200 && status < 400;
+        if (!healthy) out.broken.push({ id, label, url: verdict.url, status });
+    }
+    return out;
+}
+
+module.exports = { readRegistry, checkTargets, allowed, privateHost, REGISTRY_PATH };
