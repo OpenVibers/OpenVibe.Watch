@@ -25,9 +25,19 @@ const { readRegistry, checkTargets, guardedTargetFetch } = require('./terms');
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
+// The lease of a run: a run that died (a rejected transaction, a process that was restarted) lets go of it, so a
+// broken week is a retry and not a silent skip.
+const CLAIM_MS = 30 * 60 * 1000;
 // One run never asks more than this many targets: the registry is the registry's business, and a run that asks
 // everything it finds is a run without an end.
 const MAX_TERMS = 500;
+
+/** The terms in the order the registry gives them: by their id, so the cursor means the same thing every run. */
+function byId(a, b) {
+    const x = String(a?.id || '');
+    const y = String(b?.id || '');
+    return x < y ? -1 : x > y ? 1 : 0;
+}
 
 function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchImpl = null, targetFetchImpl = null,
     now = () => Date.now(), intervalMs = WEEK_MS, tickMs = HOUR_MS, log = console }) {
@@ -45,9 +55,15 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
     // The week is claimed in the database: the first process that finds the check due takes it, the others find it
     // taken and do nothing. And the due date is that row, not a timer: a release inside the week does not push the
     // next check a week out.
-    const claim = db.prepare(`UPDATE term_link_state SET last_run_at = @at
-        WHERE id = 1 AND (last_run_at IS NULL OR last_run_at <= @due) RETURNING last_run_at`);
-    const release = db.prepare('UPDATE term_link_state SET last_run_at = NULL WHERE id = 1 AND last_run_at = @at');
+    //
+    // The claim is a short lease and the last success is written with the rows, so a run that died does not hold the
+    // week: the lease expires and the next process takes it again.
+    const claim = db.prepare(`UPDATE term_link_state SET claimed_at = @at
+        WHERE id = 1 AND (claimed_at IS NULL OR claimed_at <= @expired)
+          AND (last_run_at IS NULL OR last_run_at <= @due) RETURNING claimed_at`);
+    const release = db.prepare('UPDATE term_link_state SET claimed_at = NULL WHERE id = 1 AND claimed_at = @at');
+    const state = db.prepare('SELECT last_run_at, claimed_at, cursor FROM term_link_state WHERE id = 1');
+    const finish = db.prepare('UPDATE term_link_state SET last_run_at = @at, claimed_at = NULL, cursor = @cursor WHERE id = 1');
     let timer = null;
 
     /** One run: the registry is read, the targets are asked, one row per term is written. */
@@ -55,13 +71,20 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
         const registry = await readRegistry({ url: registryUrl, fetchImpl: readWith });
         if (!registry) return { ran: false, checked: 0, broken: 0, refused: 0, rows: 0 };
         const all = Array.isArray(registry.terms) ? registry.terms : [];
-        const terms = all.slice(0, MAX_TERMS);
-        if (all.length > terms.length) log.warn(`[terms] the registry carries ${all.length} terms; this run asked the first ${terms.length}`);
+        // The run carries on where the last one stopped, so a registry with more terms than one run asks is not
+        // checked only at its head for ever.
+        const row = await state.get();
+        const cursor = row?.cursor ?? null;
+        const sorted = all.slice().sort(byId);
+        const start = cursor ? sorted.findIndex((t) => byId(t, { id: cursor }) > 0) : 0;
+        const terms = (start < 0 ? sorted : sorted.slice(start)).slice(0, MAX_TERMS);
+        if (all.length > terms.length) log.warn(`[terms] the registry carries ${all.length} terms; this run asked ${terms.length} of them, from ${cursor || 'the first'}`);
         const health = await checkTargets({ terms, fetchImpl: askWith });
         const broken = new Map((health.broken || []).map((t) => [t.id, t]));
         const refused = new Map((health.refused || []).map((t) => [t.id, t]));
         const at = new Date(now()).toISOString();
-        // One run, one transaction: a failure half way through leaves no half run behind.
+        // One run, one transaction: the rows and the fact that the week is done go in together, so a failure leaves
+        // no half run behind and no week claimed without rows.
         let rows = 0;
         await db.tx(async () => {
             for (const t of terms) {
@@ -76,6 +99,8 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
                 });
                 rows++;
             }
+            const last = terms.length ? String(terms[terms.length - 1]?.id || '') : cursor;
+            await finish.run({ at, cursor: last });
         });
         return { ran: true, checked: health.checked, broken: broken.size, refused: refused.size, rows };
     }
@@ -87,10 +112,14 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
      */
     async function runIfDue() {
         const at = now();
-        const claimed = await claim.get({ at: new Date(at).toISOString(), due: new Date(at - intervalMs).toISOString() });
+        const claimed = await claim.get({
+            at: new Date(at).toISOString(),
+            expired: new Date(at - CLAIM_MS).toISOString(),
+            due: new Date(at - intervalMs).toISOString(),
+        });
         if (!claimed) return { ran: false, due: false, checked: 0, broken: 0, refused: 0, rows: 0 };
         const result = await run();
-        if (!result.ran) await release.run({ at: claimed.last_run_at });
+        if (!result.ran) await release.run({ at: claimed.claimed_at });
         return result;
     }
 

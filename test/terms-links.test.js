@@ -74,37 +74,55 @@ const { createTermLinks } = require('../server/terms-links');
             return { status: 200 };
         };
         const first = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
-            now: () => Date.parse('2026-12-20T12:00:00.000Z') });
+            now: () => Date.parse('2026-12-26T13:00:00.000Z') });
         assert.equal((await first.runIfDue()).ran, true, 'the first process runs the check');
         const second = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
-            now: () => Date.parse('2026-12-20T12:30:00.000Z') });
-        assert.equal((await second.runIfDue()).ran, false, 'the second process finds the week taken');
+            now: () => Date.parse('2026-12-26T13:15:00.000Z') });
+        assert.equal((await second.runIfDue()).ran, false, 'the second process finds the claim taken');
         const later = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
-            now: () => Date.parse('2026-12-28T12:00:00.000Z') });
+            now: () => Date.parse('2027-01-02T13:00:00.000Z') });
         assert.equal((await later.runIfDue()).ran, true, 'a week later the check runs again');
         const brokenWeek = createTermLinks({ db, registryUrl: 'https://openvibe.network',
-            fetchImpl: async () => { throw new Error('down'); }, now: () => Date.parse('2027-01-04T12:00:00.000Z') });
+            fetchImpl: async () => { throw new Error('down'); }, now: () => Date.parse('2027-01-09T13:00:00.000Z') });
         assert.equal((await brokenWeek.runIfDue()).ran, false, 'a run that did not happen is not a run');
         const after = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
-            now: () => Date.parse('2027-01-04T12:05:00.000Z') });
+            now: () => Date.parse('2027-01-09T13:05:00.000Z') });
         assert.equal((await after.runIfDue()).ran, true, 'and the week is given back, so the next tick tries again');
 
-        // A registry with more terms than one run asks: the run is bounded, and says so.
-        const many = Array.from({ length: 505 }, (_, i) => ({ id: 'many-' + i, label: 'Many ' + i, url: 'https://openvibe.live/docs/' + i }));
-        const bounded = createTermLinks({ db, registryUrl: 'https://openvibe.network',
-            fetchImpl: async (url) => String(url).includes('/api/v1/terms') ? { status: 200, json: async () => ({ version: '10', terms: many }) } : { status: 200 },
-            now: () => Date.parse('2027-01-05T12:00:00.000Z') });
-        const boundedRun = await bounded.run();
-        assert.equal(boundedRun.checked, 500, 'one run asks at most five hundred targets');
-        assert.equal(boundedRun.rows, 500, 'and leaves a row for each of them');
-
-        // A run that fails half way through leaves nothing behind: one run, one transaction.
-        const brokenRow = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: async (url) => {
+        // A run that dies (the rows cannot be written) leaves the claim, and the claim expires: the week is a
+        // retry and not a silent skip.
+        const brokenRowFetch = async (url) => {
             if (String(url).includes('/api/v1/terms')) return { status: 200, json: async () => ({ version: '11', terms: [
                 { id: 'good-row', label: 'Good', url: 'https://openvibe.live/docs/good' },
                 { id: 'bad\u0000row', label: 'Bad', url: 'https://openvibe.live/docs/bad' }] }) };
             return { status: 200 };
-        }, now: () => Date.parse('2027-01-06T12:00:00.000Z') });
+        };
+        const interrupted = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: brokenRowFetch,
+            now: () => Date.parse('2027-01-16T13:05:00.000Z') });
+        await assert.rejects(() => interrupted.runIfDue(), 'the run that cannot write its rows fails');
+        const stillClaimed = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
+            now: () => Date.parse('2027-01-16T13:20:00.000Z') });
+        assert.equal((await stillClaimed.runIfDue()).ran, false, 'and the claim is still held');
+        const afterLease = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
+            now: () => Date.parse('2027-01-16T14:00:00.000Z') });
+        assert.equal((await afterLease.runIfDue()).ran, true, 'until the claim expires, and then the week is taken again');
+
+        // The terms the first run did not reach are checked in the next one: the run carries on where it stopped.
+        const many = Array.from({ length: 505 }, (_, i) => ({ id: 'many-' + i, label: 'Many ' + i, url: 'https://openvibe.live/docs/' + i }));
+        const manyFetch = async (url) => String(url).includes('/api/v1/terms') ? { status: 200, json: async () => ({ version: '10', terms: many }) } : { status: 200 };
+        const bounded = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: manyFetch,
+            now: () => Date.parse('2027-01-23T14:00:00.000Z') });
+        const boundedRun = await bounded.run();
+        assert.equal(boundedRun.checked, 500, 'one run asks at most five hundred targets');
+        assert.equal(boundedRun.rows, 500, 'and leaves a row for each of them');
+        const tail = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: manyFetch,
+            now: () => Date.parse('2027-01-23T14:05:00.000Z') });
+        const tailRun = await tail.run();
+        assert.equal(tailRun.checked, 5, 'and the next run carries on where it stopped');
+
+        // A run that fails half way through leaves nothing behind: one run, one transaction.
+        const brokenRow = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: brokenRowFetch,
+            now: () => Date.parse('2027-01-06T12:00:00.000Z') });
         await assert.rejects(() => brokenRow.run(), 'the run that cannot write every row fails');
         assert.equal(Number(await db.prepare("SELECT count(*) AS n FROM term_link_checks WHERE term_id = 'good-row'").pluck().get()), 0,
             'and the row of the term before it is not there either');
