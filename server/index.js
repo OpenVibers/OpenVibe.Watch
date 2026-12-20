@@ -125,7 +125,7 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
     const accountSend = givenSend || (config.oauth.clientSecret
         ? createNetworkSender({ networkInternalUrl: config.networkInternalUrl, clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret, fetch: fetchImpl })
         : null);
-    const app = await createApp({ config, env, db, registry, check, observations, scheduler, auth, outbox, actions, now, log, limitsNow, sessions, keyStore, siteLimits, accountData, accountSend, eventSources, webhookSources, billing, providerRates,
+    const app = await createApp({ config, env, db, registry, check, observations, scheduler, auth, outbox, actions, now, log, limitsNow, sessions, keyStore, siteLimits, accountData, accountSend, eventSources, webhookSources, billing, providerRates, fetchImpl,
         onConfigActivate: async (values) => {
             if (!providerRates) return;
             if (!values.enabled) return providerRates.stop();
@@ -186,6 +186,7 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
             server.closeAllConnections?.();
             await new Promise(resolve => server.close(() => resolve()));
         }
+        if (app.locals.analytics) await app.locals.analytics.stop();
         if (!givenDb) await db.close();
     }
 
