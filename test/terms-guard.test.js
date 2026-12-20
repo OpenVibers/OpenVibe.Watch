@@ -62,6 +62,7 @@ const { startTermLinks } = require('../server/terms-links');
     const boot = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
     assert.ok(boot.includes('startTermLinks('), 'the service starts the weekly term check');
     assert.ok(boot.includes('guardedFetch(fetcher)'), 'and the check goes out through the service\'s guard');
+    assert.ok(boot.includes('targetFetchImpl: guarded'), 'and the targets go out through that same guard');
     assert.ok(boot.includes('termLinks.stop()'), 'and the service stops it again');
     assert.ok(boot.includes('termLinks, keys'), 'and hands out the handle');
 
