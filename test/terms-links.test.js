@@ -1,0 +1,69 @@
+'use strict';
+// The term registry's link health, checked weekly (plan-link-graph-1218.md, piece 7): the run reads the registry,
+// asks the targets one after another and leaves one row per term; the rows are kept, so the history says how long
+// a link has been broken.
+const assert = require('assert');
+const { testDb } = require('./db');
+const { createTermLinks } = require('../server/terms-links');
+
+(async () => {
+    const { db, close } = await testDb();
+    try {
+        const terms = [
+            { id: 'rundown', label: 'The Rundown', url: 'https://openvibe.live/docs/rundown' },
+            { id: 'gone', label: 'A page that is gone', url: 'https://openvibe.live/docs/gone' },
+            { id: 'private', label: 'A private page', url: 'https://127.0.0.1/docs' },
+        ];
+        const asked = [];
+        const fetchImpl = async (url) => {
+            asked.push(String(url));
+            if (String(url).includes('/api/v1/terms')) return { status: 200, json: async () => ({ version: '7', terms }) };
+            if (String(url).endsWith('/gone')) return { status: 404 };
+            return { status: 200 };
+        };
+        const links = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl,
+            now: () => Date.parse('2026-12-19T12:00:00.000Z') });
+        const run = await links.run();
+        assert.equal(run.ran, true, 'the run happened');
+        assert.equal(run.checked, 2, 'the two public targets were asked');
+        assert.equal(run.broken, 1, 'one target is broken');
+        assert.equal(run.rows, 3, 'one row per term in the registry');
+
+        const rows = await links.latest();
+        assert.equal(rows.length, 3, 'the newest row per term');
+        const by = Object.fromEntries(rows.map((r) => [r.term_id, r]));
+        assert.equal(by.rundown.healthy, true, 'a page that answers is healthy');
+        assert.equal(by.rundown.status, null, 'a healthy page has no status to report');
+        assert.equal(by.rundown.checked_at, '2026-12-19T12:00:00.000Z', 'the row says when it was checked');
+        assert.equal(by.gone.healthy, false, 'a page that is gone is broken');
+        assert.equal(by.gone.status, 404, 'the status is said');
+        assert.equal(by.private.refused, true, 'a private page is never asked');
+        assert.equal(by.private.healthy, false, 'and it is not healthy either');
+        assert.ok(by.private.why, 'the reason is said');
+        assert.ok(!asked.some((u) => u.includes('127.0.0.1')), 'it was never fetched');
+
+        // The rows are kept: a second run adds a row, and the newest one per term is what is read.
+        await links.run();
+        assert.equal(Number(await db.prepare('SELECT count(*) AS n FROM term_link_checks').pluck().get()), 6, 'the history is kept');
+        assert.equal((await links.latest()).length, 3, 'the newest row per term is what is read');
+
+        // A registry that cannot be read is no run: no rows, and no zeros pretending otherwise.
+        const unreachable = createTermLinks({ db, registryUrl: 'https://openvibe.network',
+            fetchImpl: async () => { throw new Error('down'); }, now: () => Date.now() });
+        const none = await unreachable.run();
+        assert.equal(none.ran, false, 'no registry, no run');
+        assert.equal(none.rows, 0, 'and no rows');
+
+        // The weekly run is a timer the service starts; it never keeps the process alive.
+        const weekly = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl, intervalMs: 50 });
+        weekly.start();
+        assert.equal(weekly.running(), true, 'the weekly run is on');
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        weekly.stop();
+        assert.equal(weekly.running(), false, 'and it stops');
+    } finally {
+        await close();
+    }
+    console.log('term links: the weekly run, the rows and the history pass');
+    process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });
