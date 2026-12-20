@@ -123,4 +123,44 @@ function createFetcher({ guard, userAgent, timeoutMs = 20000, maxBytes = 5 * 102
     return { fetchUrl };
 }
 
-module.exports = { createFetcher, FetchError };
+/**
+ * A fetch-shaped view of the guarded fetcher, for the code that was written against fetch() and must not
+ * go around the guard (the term link check). The same guard, the same refusals, the same deadline - only
+ * the shape differs: { status, ok, headers.get(name), json(), text() }.
+ *
+ * A refusal by the guard - a name that answers with a private address, a port that is not allowed, a URL
+ * that is not one - comes out as the fetcher's error with the guard's code on it, so the caller can tell
+ * "never asked" from "asked and did not answer".
+ */
+function guardedFetch(fetcher) {
+    return async function guarded(url, { method = 'GET', headers = {}, signal = null } = {}) {
+        const request = fetcher.fetchUrl(url, { method, headers });
+        request.catch(() => {});   // the loser of the race below must stay quiet
+        const abort = signal ? aborted(signal) : null;
+        if (abort) abort.catch(() => {});   // and so must the loser when the request answers first
+        const res = abort ? await Promise.race([request, abort]) : await request;
+        const body = res.body ? res.body.toString('utf8') : '';
+        return {
+            status: res.status,
+            ok: res.status >= 200 && res.status < 300,
+            headers: {
+                get: (name) => {
+                    const value = res.headers[String(name).toLowerCase()];
+                    return value == null ? null : String(value);
+                },
+            },
+            json: async () => JSON.parse(body),
+            text: async () => body,
+        };
+    };
+}
+
+/** The promise that loses when the caller's signal fires: the caller stops waiting, the request ends by itself. */
+function aborted(signal) {
+    return new Promise((_, reject) => {
+        if (signal.aborted) return reject(new FetchError('timeout', 'the caller gave up'));
+        signal.addEventListener('abort', () => reject(new FetchError('timeout', 'the caller gave up')), { once: true });
+    });
+}
+
+module.exports = { createFetcher, guardedFetch, FetchError };

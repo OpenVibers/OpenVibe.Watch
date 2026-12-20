@@ -10,25 +10,52 @@
  *   const health = await checkTargets({ terms: registry?.terms || [], fetchImpl });
  *   health.checked            how many targets were asked
  *   health.broken             [{ id, label, url, status }]  the ones that did not answer
- *   health.refused            [{ id, label, url, why }]     the ones that were never asked (not a public https page)
+ *   health.refused            [{ id, label, url, why }]     the ones that were never asked (not a public https
+ *                                                             page, or the guard refused the address)
  *
  * The rules:
  * - **Only our own public pages are asked.** A target must be an https page on a public host. A plain http page,
  *   a private address (the ranges Watch's own outbound guard blocks, loopback and private v4 and v6 alike) and a
  *   name that is not a public one - none of them is asked, and none of them is called broken: it is refused, with the
- *   reason, so a bad row in the registry is visible and never fetched. A public *name* is asked here; a name that
- *   answers with a private address is the guard's job at connect time, and this module does not pretend otherwise.
+ *   reason, so a bad row in the registry is visible and never fetched.
+ * - **The guard asks the targets, not the raw fetch.** The check goes out through Watch's own outbound guard
+ *   (server/net/guard.js), so a public *name* that answers with a private address is refused at connect time: it
+ *   is never asked, and it is refused with the reason - never called broken.
  * - **One request at a time, gently.** A link check is a visit to someone's own page: the targets are asked one
  *   after another, never in a burst, and each one with a short timeout.
- * - **A page that answers is healthy.** A redirect is healthy (the target moved, the link still works); a 404 or a
- *   500 is broken; a page that cannot be reached at all is broken with the status 0.
+ * - **A page that answers is healthy.** The guarded fetch follows a redirect - every hop is checked again by the
+ *   guard - and the page it lands on decides: a 404 or a 500 is broken; a page that cannot be reached at all is
+ *   broken with the status 0.
  * - **Nothing about a person.** The registry carries sites and pages, never people, and this module only ever
  *   reports the term's id, its label and its url.
  */
 const net = require('node:net');
+const { createGuard } = require('./net/guard');
+const { createFetcher, guardedFetch } = require('./net/fetcher');
 
 const REGISTRY_PATH = '/api/v1/terms';
 const DEFAULT_TIMEOUT_MS = 8000;
+
+// The guard's refusals: the target was never asked (the address is not ours to reach), so it is refused with
+// the reason and never called broken.
+const REFUSALS = {
+    address_refused: 'the host answers with a private address',
+    port_refused: 'the port is not allowed',
+    bad_url: 'not an address',
+    hop_refused: 'a redirect hop was refused',
+};
+
+// The check's own fetcher, built the first time it is needed: the same guard the service uses, so a public
+// name that answers with a private address is refused at connect time. The service hands in its own guarded
+// fetcher (server/index.js); this is the fallback for a caller that does not.
+let ownGuarded = null;
+function guardedTargetFetch() {
+    if (!ownGuarded) {
+        const guard = createGuard({});
+        ownGuarded = guardedFetch(createFetcher({ guard, userAgent: 'OpenVibe.Watch term link check', timeoutMs: DEFAULT_TIMEOUT_MS }));
+    }
+    return ownGuarded;
+}
 
 // The addresses that are never ours to fetch: the same list Watch's own outbound guard blocks (server/net/guard.js),
 // so a link check can never be the thing that reaches inside the network.
@@ -47,8 +74,8 @@ const PRIVATE_NAME = /^(?:localhost$|.*\.localhost$|.*\.local$|.*\.internal$|.*\
 
 /**
  * Whether a host is an address of ours to refuse: a private address (in the blocked ranges above) or a name
- * that is not a public one. A public name is allowed here - it is the guard at connect time that refuses a name
- * that answers with a private address, and this module never pretends to do that job.
+ * that is not a public one. A public name passes here - the guard at connect time is what refuses a name that
+ * answers with a private address, and this module never pretends to do that job.
  */
 function privateHost(hostname) {
     let host = String(hostname || '').toLowerCase();
@@ -108,7 +135,7 @@ async function readRegistry({ url, fetchImpl = globalThis.fetch, timeoutMs = DEF
  * Ask every target, one after another. The terms are asked in the order the registry gives them, and each answer
  * is recorded before the next target is asked.
  */
-async function checkTargets({ terms = [], fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, now = () => Date.now(), log = null } = {}) {
+async function checkTargets({ terms = [], fetchImpl = guardedTargetFetch(), timeoutMs = DEFAULT_TIMEOUT_MS, now = () => Date.now(), log = null } = {}) {
     const out = { checked: 0, broken: [], refused: [], at: now() };
     const list = Array.isArray(terms) ? terms : [];
     for (const term of list) {
@@ -127,6 +154,13 @@ async function checkTargets({ terms = [], fetchImpl = globalThis.fetch, timeoutM
             const res = await fetchImpl(verdict.url, { method: 'GET', redirect: 'manual', signal: controller.signal, headers: { 'user-agent': 'OpenVibe.Watch term link check' } });
             status = Number(res?.status) || 0;
         } catch (err) {
+            const why = REFUSALS[err?.code];
+            if (why) {
+                // The guard refused the address (a name that answers with a private address, a port that is
+                // not allowed): the target was never asked, so it is refused with the reason.
+                out.refused.push({ id, label, url: verdict.url, why });
+                continue;
+            }
             status = 0;
             if (log) log.warn(`[terms] ${verdict.url}: ${err.message}`);
         } finally {
@@ -139,4 +173,4 @@ async function checkTargets({ terms = [], fetchImpl = globalThis.fetch, timeoutM
     return out;
 }
 
-module.exports = { readRegistry, checkTargets, allowed, privateHost, REGISTRY_PATH };
+module.exports = { readRegistry, checkTargets, allowed, privateHost, guardedTargetFetch, REGISTRY_PATH };

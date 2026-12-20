@@ -6,7 +6,7 @@
  *   const { createTermLinks } = require('./terms-links');
  *   const links = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl });
  *   await links.run();        // one run: the registry is read, the targets are asked, the rows are written
- *   links.latest();           // the newest row per term (what the page and the API read)
+ *   links.latest();           // the newest row per term (the rows the next slice reads)
  *   links.start();            // the same run, every week
  *
  * The rules:
@@ -17,13 +17,22 @@
  * - **Nothing about a person.** A row carries the term's id, its label and its url - the registry's own fields.
  * - **The rows are kept.** A run never deletes an older row: the history is what says "broken since".
  * - **A registry that cannot be read is no run.** No rows and no zeros: the run says it did not happen.
+ * - **The targets are asked through the guard.** The registry's urls are the registry's content, so they go out
+ *   through Watch's own outbound guard (server/terms.js): a public name that answers with a private address is
+ *   refused at connect time and never asked.
  */
-const { readRegistry, checkTargets } = require('./terms');
+const { readRegistry, checkTargets, guardedTargetFetch } = require('./terms');
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
-function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchImpl = globalThis.fetch,
+function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchImpl = null, targetFetchImpl = null,
     now = () => Date.now(), intervalMs = WEEK_MS, log = console }) {
+    // The registry is read with the caller's fetch (the registry's address is ours); the targets are asked with
+    // the guarded fetch (their addresses are the registry's content, and the guard refuses one that answers with
+    // a private address). A caller that hands in one fetch for both keeps that one - it is the caller's own fetch;
+    // a caller that hands in none gets the guarded one for the targets.
+    const readWith = fetchImpl || globalThis.fetch;
+    const askWith = targetFetchImpl || fetchImpl || guardedTargetFetch();
     const insert = db.prepare(`INSERT INTO term_link_checks
         (term_id, label, url, checked_at, status, healthy, refused, why)
         VALUES (@term_id, @label, @url, @checked_at, @status, @healthy, @refused, @why)`);
@@ -33,10 +42,10 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
 
     /** One run: the registry is read, the targets are asked, one row per term is written. */
     async function run() {
-        const registry = await readRegistry({ url: registryUrl, fetchImpl });
+        const registry = await readRegistry({ url: registryUrl, fetchImpl: readWith });
         if (!registry) return { ran: false, checked: 0, broken: 0, refused: 0, rows: 0 };
         const terms = Array.isArray(registry.terms) ? registry.terms : [];
-        const health = await checkTargets({ terms, fetchImpl });
+        const health = await checkTargets({ terms, fetchImpl: askWith });
         const broken = new Map((health.broken || []).map((t) => [t.id, t]));
         const refused = new Map((health.refused || []).map((t) => [t.id, t]));
         const at = new Date(now()).toISOString();
@@ -77,4 +86,14 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
     return { run, latest, start, stop, running: () => Boolean(timer) };
 }
 
-module.exports = { createTermLinks, WEEK_MS };
+/**
+ * The weekly check, as the service starts it: the run and its timer, ready to be stopped with the service.
+ * The service starts this one (server/index.js); the timer never keeps the process alive.
+ */
+function startTermLinks({ db, registryUrl = 'https://openvibe.network', targetFetchImpl = null, log = console }) {
+    const links = createTermLinks({ db, registryUrl, targetFetchImpl, log });
+    links.start();
+    return links;
+}
+
+module.exports = { createTermLinks, startTermLinks, WEEK_MS };

@@ -47,6 +47,25 @@ const { createTermLinks } = require('../server/terms-links');
         assert.equal(Number(await db.prepare('SELECT count(*) AS n FROM term_link_checks').pluck().get()), 6, 'the history is kept');
         assert.equal((await links.latest()).length, 3, 'the newest row per term is what is read');
 
+        // A target the guard refuses (a public name that answers with a private address) leaves a row that
+        // says so: never asked, not healthy, and the reason.
+        const rebind = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: async (url) => {
+            if (String(url).includes('/api/v1/terms')) return { status: 200, json: async () => ({ version: '8',
+                terms: [{ id: 'rebind', label: 'A public name with a private answer', url: 'https://rebind.example/docs' }] }) };
+            throw Object.assign(new Error('rebind.example resolves to a non-public address'), { code: 'address_refused' });
+        }, now: () => Date.parse('2026-12-19T13:00:00.000Z') });
+        const rebindRun = await rebind.run();
+        assert.equal(rebindRun.ran, true, 'the run happened');
+        assert.equal(rebindRun.checked, 0, 'the target was never asked');
+        assert.equal(rebindRun.broken, 0, 'and it is not broken');
+        assert.equal(rebindRun.refused, 1, 'it is refused');
+        const rebindRow = (await rebind.latest()).find((r) => r.term_id === 'rebind');
+        assert.ok(rebindRow, 'the row is there');
+        assert.equal(rebindRow.refused, true, 'the row says it was refused');
+        assert.equal(rebindRow.healthy, false, 'and that it is not healthy');
+        assert.equal(rebindRow.status, null, 'there is no status to report');
+        assert.equal(rebindRow.why, 'the host answers with a private address', 'the reason says why');
+
         // A registry that cannot be read is no run: no rows, and no zeros pretending otherwise.
         const unreachable = createTermLinks({ db, registryUrl: 'https://openvibe.network',
             fetchImpl: async () => { throw new Error('down'); }, now: () => Date.now() });
