@@ -66,6 +66,49 @@ const { createTermLinks } = require('../server/terms-links');
         assert.equal(rebindRow.status, null, 'there is no status to report');
         assert.equal(rebindRow.why, 'the host answers with a private address', 'the reason says why');
 
+        // The week is claimed in the database: the first process that finds the check due takes it, the others
+        // find it taken. The due date is that row, so a release inside the week does not push the check out.
+        const leaseFetch = async (url) => {
+            if (String(url).includes('/api/v1/terms')) return { status: 200, json: async () => ({ version: '9',
+                terms: [{ id: 'weekly', label: 'Weekly', url: 'https://openvibe.live/docs/weekly' }] }) };
+            return { status: 200 };
+        };
+        const first = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
+            now: () => Date.parse('2026-12-20T12:00:00.000Z') });
+        assert.equal((await first.runIfDue()).ran, true, 'the first process runs the check');
+        const second = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
+            now: () => Date.parse('2026-12-20T12:30:00.000Z') });
+        assert.equal((await second.runIfDue()).ran, false, 'the second process finds the week taken');
+        const later = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
+            now: () => Date.parse('2026-12-28T12:00:00.000Z') });
+        assert.equal((await later.runIfDue()).ran, true, 'a week later the check runs again');
+        const brokenWeek = createTermLinks({ db, registryUrl: 'https://openvibe.network',
+            fetchImpl: async () => { throw new Error('down'); }, now: () => Date.parse('2027-01-04T12:00:00.000Z') });
+        assert.equal((await brokenWeek.runIfDue()).ran, false, 'a run that did not happen is not a run');
+        const after = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
+            now: () => Date.parse('2027-01-04T12:05:00.000Z') });
+        assert.equal((await after.runIfDue()).ran, true, 'and the week is given back, so the next tick tries again');
+
+        // A registry with more terms than one run asks: the run is bounded, and says so.
+        const many = Array.from({ length: 505 }, (_, i) => ({ id: 'many-' + i, label: 'Many ' + i, url: 'https://openvibe.live/docs/' + i }));
+        const bounded = createTermLinks({ db, registryUrl: 'https://openvibe.network',
+            fetchImpl: async (url) => String(url).includes('/api/v1/terms') ? { status: 200, json: async () => ({ version: '10', terms: many }) } : { status: 200 },
+            now: () => Date.parse('2027-01-05T12:00:00.000Z') });
+        const boundedRun = await bounded.run();
+        assert.equal(boundedRun.checked, 500, 'one run asks at most five hundred targets');
+        assert.equal(boundedRun.rows, 500, 'and leaves a row for each of them');
+
+        // A run that fails half way through leaves nothing behind: one run, one transaction.
+        const brokenRow = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: async (url) => {
+            if (String(url).includes('/api/v1/terms')) return { status: 200, json: async () => ({ version: '11', terms: [
+                { id: 'good-row', label: 'Good', url: 'https://openvibe.live/docs/good' },
+                { id: 'bad\u0000row', label: 'Bad', url: 'https://openvibe.live/docs/bad' }] }) };
+            return { status: 200 };
+        }, now: () => Date.parse('2027-01-06T12:00:00.000Z') });
+        await assert.rejects(() => brokenRow.run(), 'the run that cannot write every row fails');
+        assert.equal(Number(await db.prepare("SELECT count(*) AS n FROM term_link_checks WHERE term_id = 'good-row'").pluck().get()), 0,
+            'and the row of the term before it is not there either');
+
         // A registry that cannot be read is no run: no rows, and no zeros pretending otherwise.
         const unreachable = createTermLinks({ db, registryUrl: 'https://openvibe.network',
             fetchImpl: async () => { throw new Error('down'); }, now: () => Date.now() });
