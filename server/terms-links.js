@@ -161,8 +161,15 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
  * The weekly check, as the service starts it: the run and its timer, ready to be stopped with the service.
  * The service starts this one (server/index.js); the timer never keeps the process alive.
  */
-function startTermLinks({ db, registryUrl = 'https://openvibe.network', fetchImpl = null, targetFetchImpl = null, log = console, enabled = true }) {
-    const links = createTermLinks({ db, registryUrl, fetchImpl, targetFetchImpl, log });
+function startTermLinks({ db, registryUrl = 'https://openvibe.network', fetchImpl = null, targetFetchImpl = null,
+    now = null, intervalMs = null, tickMs = null, log = console, enabled = true }) {
+    // The clock and the periods come from the caller: the service starts this one, and the service is what knows
+    // what time it is and how often the check may ask the registry. A caller that says nothing gets the defaults.
+    const options = { db, registryUrl, fetchImpl, targetFetchImpl, log };
+    if (now) options.now = now;
+    if (intervalMs) options.intervalMs = intervalMs;
+    if (tickMs) options.tickMs = tickMs;
+    const links = createTermLinks(options);
     // A worker that is off asks nothing: no claim, no targets, no rows. The service passes its own switch
     // (server/index.js); a caller that passes none gets the weekly run.
     if (enabled) links.start();
