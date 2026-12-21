@@ -146,7 +146,7 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
     // public pages, so it goes out through the same guard as every other fetch - a public name that answers with a
     // private address is refused at connect time and never asked.
     const guarded = guardedFetch(fetcher);
-    const termLinks = startTermLinks({ db, registryUrl: config.networkUrl, fetchImpl: guarded, targetFetchImpl: guarded, log });
+    const termLinks = startTermLinks({ db, registryUrl: config.networkUrl, fetchImpl: guarded, targetFetchImpl: guarded, now, log });
     const pruneTimer = setInterval(async () => {
         try { await observations.prune(); } catch (err) { log.error(`[observations] prune: ${err.message}`); }
         try { await eventSources.prune(); } catch (err) { log.error(`[event-sources] prune: ${err.message}`); }
