@@ -5,6 +5,7 @@
 const assert = require('assert');
 const { testDb } = require('./db');
 const { createTermLinks } = require('../server/terms-links');
+const { DEFAULT_TIMEOUT_MS } = require('../server/terms');
 
 (async () => {
     const { db, close } = await testDb();
@@ -90,7 +91,8 @@ const { createTermLinks } = require('../server/terms-links');
         assert.equal((await after.runIfDue()).ran, true, 'and the week is given back, so the next tick tries again');
 
         // A run that dies (the rows cannot be written) leaves the claim, and the claim expires: the week is a
-        // retry and not a silent skip.
+        // retry and not a silent skip. The lease is longer than the longest a run can last, so a run that is still
+        // alive is never taken over.
         const brokenRowFetch = async (url) => {
             if (String(url).includes('/api/v1/terms')) return { status: 200, json: async () => ({ version: '11', terms: [
                 { id: 'good-row', label: 'Good', url: 'https://openvibe.live/docs/good' },
@@ -103,9 +105,34 @@ const { createTermLinks } = require('../server/terms-links');
         const stillClaimed = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
             now: () => Date.parse('2027-01-16T13:20:00.000Z') });
         assert.equal((await stillClaimed.runIfDue()).ran, false, 'and the claim is still held');
+        const beforeLease = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
+            now: () => Date.parse('2027-01-16T14:40:00.000Z') });
+        assert.equal((await beforeLease.runIfDue()).ran, false, 'right up to the end of the lease');
         const afterLease = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
-            now: () => Date.parse('2027-01-16T14:00:00.000Z') });
+            now: () => Date.parse('2027-01-16T15:00:00.000Z') });
         assert.equal((await afterLease.runIfDue()).ran, true, 'until the claim expires, and then the week is taken again');
+
+        // A run that is still asking its targets is never taken over: the hourly timer of another process finds the
+        // claim held for as long as a valid run can last. Every target here uses the whole timeout the check gives
+        // it, so this run lasts as long as a run can last.
+        const slowTerms = Array.from({ length: 500 }, (_, i) => ({ id: 'slow-' + i, label: 'Slow ' + i, url: 'https://openvibe.live/docs/slow-' + i }));
+        let slowClock = Date.parse('2027-01-23T15:00:00.000Z');
+        const ticks = [];
+        const other = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch, now: () => slowClock });
+        const slowFetch = async (url) => {
+            if (String(url).includes('/api/v1/terms')) return { status: 200, json: async () => ({ version: '12', terms: slowTerms }) };
+            slowClock += DEFAULT_TIMEOUT_MS;
+            ticks.push((await other.runIfDue()).ran);
+            return { status: 200 };
+        };
+        const slow = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: slowFetch, now: () => slowClock });
+        const slowRun = await slow.runIfDue();
+        assert.equal(slowRun.ran, true, 'the slow run happened');
+        assert.equal(slowRun.checked, 500, 'and it asked every target');
+        assert.equal(ticks.length, 500, 'the other process asked at every target');
+        assert.ok(!ticks.some(Boolean), 'and it never started a second run beside the first');
+        const slowRows = Number(await db.prepare("SELECT count(*) AS n FROM term_link_checks WHERE term_id = 'slow-0'").pluck().get());
+        assert.equal(slowRows, 1, 'one row per term, and nothing from a second run');
 
         // The terms the first run did not reach are checked in the next one: the run carries on where it stopped.
         const many = Array.from({ length: 505 }, (_, i) => ({ id: 'many-' + i, label: 'Many ' + i, url: 'https://openvibe.live/docs/' + i }));

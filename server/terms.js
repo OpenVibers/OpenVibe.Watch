@@ -173,4 +173,4 @@ async function checkTargets({ terms = [], fetchImpl = guardedTargetFetch(), time
     return out;
 }
 
-module.exports = { readRegistry, checkTargets, allowed, privateHost, guardedTargetFetch, REGISTRY_PATH };
+module.exports = { readRegistry, checkTargets, allowed, privateHost, guardedTargetFetch, REGISTRY_PATH, DEFAULT_TIMEOUT_MS };
