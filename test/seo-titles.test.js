@@ -60,6 +60,11 @@ const check = async (name, fn) => {
             const llms = await get(server, '/llms.txt');
             assert.strictEqual(llms.status, 200);
             assert.ok(llms.body.includes(`> ${SHARED}`), 'llms.txt summary is the shared summary');
+            assert.ok(llms.body.includes('## Command line'), 'llms.txt has a Command line section');
+            assert.ok(llms.body.includes(`curl -fsS "https://openvibe.watch/openapi.json" | jq '.paths | keys | length'`));
+            assert.ok(llms.body.includes(`curl -fsS "https://openvibe.watch/api/health" | jq '.'`));
+            assert.ok(llms.body.includes(`curl -fsS -H "Accept: text/markdown" "https://openvibe.watch/how-it-works" | head -20`));
+            assert.ok(llms.body.indexOf('## Command line') < llms.body.indexOf('## Optional'), 'command line comes before Optional');
         } finally { server.close(); }
     });
 
