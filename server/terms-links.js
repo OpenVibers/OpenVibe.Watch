@@ -74,7 +74,11 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
     /** One run: the registry is read, the targets are asked, one row per term is written. */
     async function run() {
         const registry = await readRegistry({ url: registryUrl, fetchImpl: readWith, timeoutMs: ASK_TIMEOUT_MS });
-        if (!registry) return { ran: false, checked: 0, broken: 0, refused: 0, rows: 0 };
+        // A registry that cannot be read is no run - and it is said, so that a week without rows is not a silent week.
+        if (!registry) {
+            log.warn(`[terms] the registry at ${registryUrl} could not be read; no run this time`);
+            return { ran: false, checked: 0, broken: 0, refused: 0, rows: 0 };
+        }
         const all = Array.isArray(registry.terms) ? registry.terms : [];
         // The run carries on where the last one stopped, so a registry with more terms than one run asks is not
         // checked only at its head for ever.

@@ -176,12 +176,17 @@ const { DEFAULT_TIMEOUT_MS } = require('../server/terms');
         assert.equal(Number(await db.prepare("SELECT count(*) AS n FROM term_link_checks WHERE term_id = 'good-row'").pluck().get()), 0,
             'and the row of the term before it is not there either');
 
-        // A registry that cannot be read is no run: no rows, and no zeros pretending otherwise.
+        // A registry that cannot be read is no run: no rows, and no zeros pretending otherwise - and the failed
+        // read is said, so that a week without rows is not a silent week.
+        const said = [];
         const unreachable = createTermLinks({ db, registryUrl: 'https://openvibe.network',
-            fetchImpl: async () => { throw new Error('down'); }, now: () => Date.now() });
+            fetchImpl: async () => { throw new Error('down'); }, now: () => Date.now(),
+            log: { warn: (m) => said.push(m), error: (m) => said.push(m) } });
         const none = await unreachable.run();
         assert.equal(none.ran, false, 'no registry, no run');
         assert.equal(none.rows, 0, 'and no rows');
+        assert.equal(said.length, 1, 'and the failed read is said once');
+        assert.match(said[0], /could not be read/, 'with the reason');
 
         // The weekly run is a timer the service starts; it never keeps the process alive.
         const weekly = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl, intervalMs: 50 });

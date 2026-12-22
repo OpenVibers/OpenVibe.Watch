@@ -7,6 +7,15 @@ const { testDb } = require('./db');
 const { startTermLinks } = require('../server/terms-links');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Wait until the condition holds: a timer on a busy machine may be late, and a run that never comes is still a failure.
+const until = async (what, holds, ms = 5000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+        if (await holds()) return;
+        await sleep(10);
+    }
+    assert.fail(`${what} (waited ${ms} ms)`);
+};
 
 (async () => {
     const { db, close } = await testDb();
@@ -37,21 +46,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         const clock = () => NOW + (Date.now() - started);
         const links = startTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl, now: clock, intervalMs: 25, tickMs: 25 });
 
-        await sleep(150);
-        assert.ok(registryReads >= 1, `the first run happened with the service (registry reads: ${registryReads})`);
-        const rows = await links.latest();
+        await until(`the first run happened with the service (registry reads: ${registryReads})`, () => registryReads >= 1);
+        let rows = [];
+        await until('a row per term is written', async () => (rows = await links.latest()).length === 2);
         assert.equal(rows.length, 2, 'a row per term');
         assert.equal(rows.find((r) => r.term_id === 'gone').healthy, false, 'the page that is gone is broken');
         assert.equal(rows.find((r) => r.term_id === 'rundown').healthy, true, 'the page that answers is healthy');
 
         // The timer repeats it: the week is due again once the clock has moved past it.
         const afterFirst = registryReads;
-        await sleep(200);
-        assert.ok(registryReads > afterFirst, `the weekly run repeats (registry reads: ${registryReads})`);
+        await until(`the weekly run repeats (registry reads: ${registryReads})`, () => registryReads > afterFirst);
 
         // A stopped check asks nothing more.
         links.stop();
         assert.equal(links.running(), false, 'the check is stopped');
+        await sleep(100);                                    // a run that had already started finishes; nothing new is asked
         const afterStop = registryReads;
         await sleep(150);
         assert.equal(registryReads, afterStop, 'a stopped check asks nothing more');
