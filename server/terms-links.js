@@ -21,6 +21,7 @@
  *   through Watch's own outbound guard (server/terms.js): a public name that answers with a private address is
  *   refused at connect time and never asked.
  */
+const { randomUUID } = require('node:crypto');
 const { readRegistry, checkTargets, guardedTargetFetch, DEFAULT_TIMEOUT_MS } = require('./terms');
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -63,78 +64,86 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
     //
     // The claim is a lease - longer than the longest a run can last - and the last success is written with the rows,
     // so a run that died does not hold the week: the lease expires and the next process takes it again.
-    const claim = db.prepare(`UPDATE term_link_state SET claimed_at = @at
+    const claim = db.prepare(`UPDATE term_link_state SET claimed_at = @at, claim_id = @lease
         WHERE id = 1 AND (claimed_at IS NULL OR claimed_at <= @expired)
-          AND (last_run_at IS NULL OR last_run_at <= @due) RETURNING claimed_at`);
-    const release = db.prepare('UPDATE term_link_state SET claimed_at = NULL WHERE id = 1 AND claimed_at = @at');
-    const state = db.prepare('SELECT last_run_at, claimed_at, cursor FROM term_link_state WHERE id = 1');
-    const finish = db.prepare('UPDATE term_link_state SET last_run_at = @at, claimed_at = NULL, cursor = @cursor WHERE id = 1');
-    let timer = null;
+          AND (@force OR last_run_at IS NULL OR last_run_at <= @due) RETURNING cursor`);
+    const release = db.prepare('UPDATE term_link_state SET claimed_at = NULL, claim_id = NULL WHERE id = 1 AND claim_id = @lease');
+    const lock = db.prepare('SELECT id FROM term_link_state WHERE id = 1 AND claim_id = @lease FOR UPDATE');
+    const finish = db.prepare(`UPDATE term_link_state SET last_run_at = @at, claimed_at = NULL, claim_id = NULL, cursor = @cursor
+        WHERE id = 1 AND claim_id = @lease AND claimed_at > @expired RETURNING id`);
+    const skipped = (detail = {}) => ({ ran: false, checked: 0, broken: 0, refused: 0, rows: 0, ...detail });
+    const iso = (ms) => new Date(ms).toISOString();
+    const lost = new Error('term link lease no longer held');
+    let timer = null, active = null, stopped = false;
 
-    /** One run: the registry is read, the targets are asked, one row per term is written. */
-    async function run() {
-        const registry = await readRegistry({ url: registryUrl, fetchImpl: readWith, timeoutMs: ASK_TIMEOUT_MS });
-        // A registry that cannot be read is no run - and it is said, so that a week without rows is not a silent week.
-        if (!registry) {
-            log.warn(`[terms] the registry at ${registryUrl} could not be read; no run this time`);
-            return { ran: false, checked: 0, broken: 0, refused: 0, rows: 0 };
-        }
-        const all = Array.isArray(registry.terms) ? registry.terms : [];
-        // The run carries on where the last one stopped, so a registry with more terms than one run asks is not
-        // checked only at its head for ever.
-        const row = await state.get();
-        const cursor = row?.cursor ?? null;
-        const sorted = all.slice().sort(byId);
-        const start = cursor ? sorted.findIndex((t) => byId(t, { id: cursor }) > 0) : 0;
-        const rest = start < 0 ? sorted : sorted.slice(start);
-        const terms = rest.slice(0, MAX_TERMS);
-        // A run that reached the end of the registry starts the next one at the first term again: a cursor left on
-        // the last id would make the next run ask only the terms that sort after it - one new term, and nothing else.
-        const atEnd = terms.length >= rest.length;
-        if (all.length > terms.length) log.warn(`[terms] the registry carries ${all.length} terms; this run asked ${terms.length} of them, from ${cursor || 'the first'}`);
-        const health = await checkTargets({ terms, fetchImpl: askWith, timeoutMs: ASK_TIMEOUT_MS });
-        const broken = new Map((health.broken || []).map((t) => [t.id, t]));
-        const refused = new Map((health.refused || []).map((t) => [t.id, t]));
-        const at = new Date(now()).toISOString();
-        // One run, one transaction: the rows and the fact that the week is done go in together, so a failure leaves
-        // no half run behind and no week claimed without rows.
-        let rows = 0;
-        await db.tx(async () => {
-            for (const t of terms) {
-                const b = broken.get(t.id);
-                const r = refused.get(t.id);
-                await insert.run({
-                    term_id: String(t.id), label: String(t.label || t.id), url: String(t.url || ''), checked_at: at,
-                    status: b ? (Number(b.status) || 0) : null,
-                    healthy: b || r ? 0 : 1,
-                    refused: r ? 1 : 0,
-                    why: r ? String(r.why || '') : null,
-                });
-                rows++;
-            }
-            const last = terms.length && !atEnd ? String(terms[terms.length - 1]?.id || '') : null;
-            await finish.run({ at, cursor: last });
-        });
-        return { ran: true, checked: health.checked, broken: broken.size, refused: refused.size, rows };
-    }
-
-    /**
-     * The run, when it is due. The week is claimed first: the first process that finds the check due takes it, the
-     * others find it taken and do nothing. A run that did not happen (the registry could not be read) gives the week
-     * back, so the next tick tries again.
-     */
-    async function runIfDue() {
-        const at = now();
+    /** Every run, including a manual run, takes the same lease. Only the interval can be bypassed. */
+    async function runClaimed(force, signal) {
+        const lease = randomUUID();
+        const claimedAt = now();
         const claimed = await claim.get({
-            at: new Date(at).toISOString(),
-            expired: new Date(at - CLAIM_MS).toISOString(),
-            due: new Date(at - intervalMs).toISOString(),
+            lease, at: iso(claimedAt), expired: iso(claimedAt - CLAIM_MS), due: iso(claimedAt - intervalMs), force,
         });
-        if (!claimed) return { ran: false, due: false, checked: 0, broken: 0, refused: 0, rows: 0 };
-        const result = await run();
-        if (!result.ran) await release.run({ at: claimed.claimed_at });
-        return result;
+        if (!claimed) return skipped({ due: false });
+        try {
+            signal.throwIfAborted();
+            const registry = await readRegistry({ url: registryUrl, fetchImpl: readWith, timeoutMs: ASK_TIMEOUT_MS, signal });
+            signal.throwIfAborted();
+            if (!registry) {
+                log.warn('[terms] the registry could not be read; no run this time');
+                await release.run({ lease });
+                return skipped();
+            }
+            const all = registry.terms;
+            const cursor = claimed.cursor ?? null;
+            const sorted = all.slice().sort(byId);
+            const start = cursor ? sorted.findIndex((t) => byId(t, { id: cursor }) > 0) : 0;
+            const rest = start < 0 ? sorted : sorted.slice(start);
+            const terms = rest.slice(0, MAX_TERMS);
+            // At the end, start next time at the first term. Otherwise continue from this batch's last id.
+            const last = terms.length && terms.length < rest.length ? terms[terms.length - 1].id : null;
+            if (all.length > terms.length) log.warn('[terms] the registry carries ' + all.length + ' terms; this run asked ' + terms.length + ' of them, from ' + (cursor || 'the first'));
+            const health = await checkTargets({ terms, fetchImpl: askWith, timeoutMs: ASK_TIMEOUT_MS, signal });
+            signal.throwIfAborted();
+            // Lock before any history insert, then recheck expiry on completion within the same transaction.
+            // A takeover and these writes cannot both win. Shutdown or lease loss rolls back all rows.
+            await db.tx(async () => {
+                if (!await lock.get({ lease }) || now() - claimedAt >= CLAIM_MS) throw lost;
+                const checkedAt = iso(now());
+                const outcomes = new Map(health.outcomes.map((r) => [r.id, r]));
+                for (const t of terms) {
+                    signal.throwIfAborted();
+                    const r = outcomes.get(t.id);
+                    await insert.run({
+                        term_id: t.id, label: t.label, url: t.url, checked_at: checkedAt,
+                        status: r.status, healthy: r.healthy ? 1 : 0, refused: r.refused ? 1 : 0, why: r.why,
+                    });
+                }
+                signal.throwIfAborted();
+                const finishedAt = now();
+                if (!await finish.get({ lease, at: iso(finishedAt), expired: iso(finishedAt - CLAIM_MS), cursor: last })) throw lost;
+                signal.throwIfAborted();
+            });
+            return { ran: true, checked: health.checked, broken: health.broken.length, refused: health.refused.length, rows: terms.length };
+        } catch (err) {
+            if (signal.aborted || err === lost) {
+                await release.run({ lease });
+                return skipped(signal.aborted ? { interrupted: true } : { due: false });
+            }
+            // A failed transaction is not success. Its lease still expires if the connection or process died.
+            throw err;
+        }
     }
+
+    function launch(force) {
+        if (stopped || active) return Promise.resolve(skipped({ due: false }));
+        const controller = new AbortController();
+        const task = runClaimed(force, controller.signal).finally(() => { active = null; });
+        active = { controller, task };
+        return task;
+    }
+
+    const run = () => launch(true);
+    const runIfDue = () => launch(false);
 
     /** The newest row per term: what the page and the API read. */
     async function latest() {
@@ -149,6 +158,7 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
     /** The weekly run. The timer never keeps the process alive. */
     function start() {
         if (timer) return;
+        stopped = false;
         const kick = () => { runIfDue().catch((err) => log.error(`[terms] the weekly link check: ${err.message}`)); };
         // The first tick is now, and every tick after it asks the row whether the week is up: the check happens when
         // it is due, and not seven days after this process happened to start.
@@ -156,7 +166,17 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
         timer = setInterval(kick, tickMs);
         timer.unref?.();
     }
-    function stop() { if (timer) clearInterval(timer); timer = null; }
+    async function stop() {
+        stopped = true;
+        if (timer) clearInterval(timer);
+        timer = null;
+        const current = active;
+        if (current) {
+            current.controller.abort();
+            // The caller/timer reports any run failure; shutdown must still drain the other services.
+            await current.task.catch(() => {});
+        }
+    }
 
     return { run, runIfDue, latest, start, stop, running: () => Boolean(timer) };
 }

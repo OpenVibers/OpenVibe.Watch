@@ -34,7 +34,7 @@ const { DEFAULT_TIMEOUT_MS } = require('../server/terms');
         assert.equal(rows.length, 3, 'the newest row per term');
         const by = Object.fromEntries(rows.map((r) => [r.term_id, r]));
         assert.equal(by.rundown.healthy, true, 'a page that answers is healthy');
-        assert.equal(by.rundown.status, null, 'a healthy page has no status to report');
+        assert.equal(by.rundown.status, 200, 'a healthy response keeps its explicit status');
         assert.equal(by.rundown.checked_at, '2026-12-19T12:00:00.000Z', 'the row says when it was checked');
         assert.equal(by.gone.healthy, false, 'a page that is gone is broken');
         assert.equal(by.gone.status, 404, 'the status is said');
@@ -96,10 +96,19 @@ const { DEFAULT_TIMEOUT_MS } = require('../server/terms');
         const brokenRowFetch = async (url) => {
             if (String(url).includes('/api/v1/terms')) return { status: 200, json: async () => ({ version: '11', terms: [
                 { id: 'good-row', label: 'Good', url: 'https://openvibe.live/docs/good' },
-                { id: 'bad\u0000row', label: 'Bad', url: 'https://openvibe.live/docs/bad' }] }) };
+                { id: 'bad-row', label: 'Bad', url: 'https://openvibe.live/docs/bad' }] }) };
             return { status: 200 };
         };
-        const interrupted = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: brokenRowFetch,
+        const refusingDb = {
+            tx: (fn) => db.tx(fn),
+            prepare(sql) {
+                const stmt = db.prepare(sql);
+                return sql.startsWith('INSERT INTO term_link_checks')
+                    ? { run: (row) => row.term_id === 'good-row' ? Promise.reject(new Error('fixture refused second insert')) : stmt.run(row) }
+                    : stmt;
+            },
+        };
+        const interrupted = createTermLinks({ db: refusingDb, registryUrl: 'https://openvibe.network', fetchImpl: brokenRowFetch,
             now: () => Date.parse('2027-01-16T13:05:00.000Z') });
         await assert.rejects(() => interrupted.runIfDue(), 'the run that cannot write its rows fails');
         const stillClaimed = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: leaseFetch,
@@ -170,17 +179,17 @@ const { DEFAULT_TIMEOUT_MS } = require('../server/terms');
         assert.equal(alphaRows, 2, 'the term that was already there has its weekly row');
 
         // A run that fails half way through leaves nothing behind: one run, one transaction.
-        const brokenRow = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: brokenRowFetch,
+        const brokenRow = createTermLinks({ db: refusingDb, registryUrl: 'https://openvibe.network', fetchImpl: brokenRowFetch,
             now: () => Date.parse('2027-01-06T12:00:00.000Z') });
         await assert.rejects(() => brokenRow.run(), 'the run that cannot write every row fails');
-        assert.equal(Number(await db.prepare("SELECT count(*) AS n FROM term_link_checks WHERE term_id = 'good-row'").pluck().get()), 0,
+        assert.equal(Number(await db.prepare("SELECT count(*) AS n FROM term_link_checks WHERE term_id = 'bad-row'").pluck().get()), 0,
             'and the row of the term before it is not there either');
 
         // A registry that cannot be read is no run: no rows, and no zeros pretending otherwise - and the failed
         // read is said, so that a week without rows is not a silent week.
         const said = [];
         const unreachable = createTermLinks({ db, registryUrl: 'https://openvibe.network',
-            fetchImpl: async () => { throw new Error('down'); }, now: () => Date.now(),
+            fetchImpl: async () => { throw new Error('down'); }, now: () => Date.parse('2027-02-15T12:00:00Z'),
             log: { warn: (m) => said.push(m), error: (m) => said.push(m) } });
         const none = await unreachable.run();
         assert.equal(none.ran, false, 'no registry, no run');
@@ -193,7 +202,7 @@ const { DEFAULT_TIMEOUT_MS } = require('../server/terms');
         weekly.start();
         assert.equal(weekly.running(), true, 'the weekly run is on');
         await new Promise((resolve) => setTimeout(resolve, 120));
-        weekly.stop();
+        await weekly.stop();
         assert.equal(weekly.running(), false, 'and it stops');
     } finally {
         await close();

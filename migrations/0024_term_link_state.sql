@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS term_link_state (
     id          int PRIMARY KEY,
     last_run_at timestamptz,
     claimed_at  timestamptz,
+    claim_id    uuid,
     cursor      text
 );
 INSERT INTO term_link_state (id, last_run_at, claimed_at, cursor) VALUES (1, NULL, NULL, NULL) ON CONFLICT (id) DO NOTHING;

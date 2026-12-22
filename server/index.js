@@ -183,7 +183,7 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
         if (subscriptions) subscriptions.stop();
         eventSources.stop();
         keys.stop();
-        termLinks.stop();
+        await termLinks.stop();
         await scheduler.stop();
         if (providerRates) await providerRates.stop();
         await actions.stop();

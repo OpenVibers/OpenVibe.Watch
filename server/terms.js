@@ -9,6 +9,7 @@
  *   const registry = await readRegistry({ url: 'https://openvibe.network', fetchImpl });
  *   const health = await checkTargets({ terms: registry?.terms || [], fetchImpl });
  *   health.checked            how many targets were asked
+ *   health.outcomes           one explicit status or refusal, per validated term
  *   health.broken             [{ id, label, url, status }]  the ones that did not answer
  *   health.refused            [{ id, label, url, why }]     the ones that were never asked (not a public https
  *                                                             page, or the guard refused the address)
@@ -104,11 +105,46 @@ function allowed(url) {
     return { ok: true, url: target.toString() };
 }
 
+// Validate before naming the run or moving its cursor. A partial/malformed registry is not an empty registry.
+function registryTerms(value) {
+    if (!Array.isArray(value)) return null;
+    const terms = [], ids = new Set();
+    const text = (s) => typeof s === 'string' && s.trim() && !/[\u0000-\u001f\u007f]/.test(s) && s.trim();
+    for (const term of value) {
+        const id = text(term?.id), label = text(term?.label), url = text(term?.url);
+        if (!id || !label || !url || ids.has(id)) return null;
+        ids.add(id);
+        terms.push({ ...term, id, label, url });
+    }
+    return terms;
+}
+
+async function askWithDeadline(signal, timeoutMs, ask) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    let abort;
+    try {
+        requestSignal.throwIfAborted();
+        const canceled = new Promise((_, reject) => {
+            abort = () => reject(requestSignal.reason);
+            requestSignal.addEventListener('abort', abort, { once: true });
+        });
+        return await Promise.race([Promise.resolve().then(() => {
+            requestSignal.throwIfAborted();
+            return ask(requestSignal);
+        }), canceled]);
+    } finally {
+        clearTimeout(timer);
+        if (abort) requestSignal.removeEventListener('abort', abort);
+    }
+}
+
 /**
  * The registry, or null when it cannot be read. The registry is public and versioned; a version that changed
  * since the last read is the caller's business, this only reads it.
  */
-async function readRegistry({ url, fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function readRegistry({ url, fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, signal = null } = {}) {
     let base;
     try {
         base = new URL(String(url || '').replace(/\/$/, ''));
@@ -116,18 +152,17 @@ async function readRegistry({ url, fetchImpl = globalThis.fetch, timeoutMs = DEF
         return null;
     }
     if (base.protocol !== 'https:' && !(base.protocol === 'http:' && (base.hostname === '127.0.0.1' || base.hostname === 'localhost'))) return null;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-        const res = await fetchImpl(base.origin + REGISTRY_PATH, { signal: controller.signal, headers: { accept: 'application/json' } });
-        if (!res || res.status !== 200) return null;
-        const body = await res.json();
-        const terms = Array.isArray(body?.terms) ? body.terms : null;
-        return terms ? { version: body.version ?? null, terms } : null;
+        return await askWithDeadline(signal, timeoutMs, async (requestSignal) => {
+            const res = await fetchImpl(base.origin + REGISTRY_PATH, { signal: requestSignal, headers: { accept: 'application/json' } });
+            if (!res || res.status !== 200) return null;
+            const body = await res.json();
+            const terms = registryTerms(body?.terms);
+            return terms ? { version: body.version ?? null, terms } : null;
+        });
     } catch {
+        signal?.throwIfAborted();
         return null;
-    } finally {
-        clearTimeout(timer);
     }
 }
 
@@ -135,48 +170,54 @@ async function readRegistry({ url, fetchImpl = globalThis.fetch, timeoutMs = DEF
  * Ask every target, one after another. The terms are asked in the order the registry gives them, and each answer
  * is recorded before the next target is asked.
  */
-async function checkTargets({ terms = [], fetchImpl = guardedTargetFetch(), timeoutMs = DEFAULT_TIMEOUT_MS, now = () => Date.now(), log = null } = {}) {
-    const out = { checked: 0, broken: [], refused: [], at: now() };
+async function checkTargets({ terms = [], fetchImpl = guardedTargetFetch(), timeoutMs = DEFAULT_TIMEOUT_MS, now = () => Date.now(), log = null, signal = null } = {}) {
+    const out = { checked: 0, broken: [], refused: [], outcomes: [], at: now() };
+    const refuse = (row) => {
+        out.refused.push(row);
+        out.outcomes.push({ ...row, status: null, healthy: false, refused: true });
+    };
     const list = Array.isArray(terms) ? terms : [];
     for (const term of list) {
+        signal?.throwIfAborted();
         const id = String(term?.id || '').trim();
         const label = String(term?.label || '').trim();
         if (!id) continue;
         const verdict = allowed(term?.url);
         if (!verdict.ok) {
-            out.refused.push({ id, label, url: term?.url ?? null, why: verdict.why });
+            refuse({ id, label, url: term?.url ?? null, why: verdict.why });
             continue;
         }
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
         let status = 0;
         try {
-            const res = await fetchImpl(verdict.url, {
-                method: 'GET', redirect: 'manual', signal: controller.signal, headers: { 'user-agent': 'OpenVibe.Watch term link check' },
+            const res = await askWithDeadline(signal, timeoutMs, (requestSignal) => fetchImpl(verdict.url, {
+                method: 'GET', redirect: 'manual', signal: requestSignal, headers: { 'user-agent': 'OpenVibe.Watch term link check' },
                 // The check wants the status, not the page: a working page larger than the fetcher's cap is healthy.
                 skipBody: true,
                 // The same policy at every hop: a redirect to a plain http page, a private host or a page with
                 // credentials in it is not a page this check asks.
                 beforeHop: (next) => { const hop = allowed(next.toString()); return hop.ok ? null : { refuse: hop.why }; },
-            });
-            status = Number(res?.status) || 0;
+            }));
+            signal?.throwIfAborted();
+            const code = res?.status;
+            status = Number.isInteger(code) && code >= 100 && code <= 599 ? code : 0;
         } catch (err) {
+            signal?.throwIfAborted();
             const why = REFUSALS[err?.code];
             if (why) {
                 // The guard refused the address (a name that answers with a private address, a port that is
                 // not allowed), or the policy refused a redirect hop: the page it would land on was never asked,
                 // so it is refused with the reason.
-                out.refused.push({ id, label, url: verdict.url, why: err.code === 'hop_refused' && err.message ? `${why} (${err.message})` : why });
+                refuse({ id, label, url: verdict.url, why: err.code === 'hop_refused' && err.message ? `${why} (${err.message})` : why });
                 continue;
             }
             status = 0;
             if (log) log.warn(`[terms] ${verdict.url}: ${err.message}`);
-        } finally {
-            clearTimeout(timer);
         }
         out.checked += 1;
         const healthy = status >= 200 && status < 400;
-        if (!healthy) out.broken.push({ id, label, url: verdict.url, status });
+        const row = { id, label, url: verdict.url, status };
+        if (!healthy) out.broken.push(row);
+        out.outcomes.push({ ...row, healthy, refused: false, why: null });
     }
     return out;
 }

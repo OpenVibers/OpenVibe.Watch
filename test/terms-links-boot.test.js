@@ -58,9 +58,8 @@ const until = async (what, holds, ms = 5000) => {
         await until(`the weekly run repeats (registry reads: ${registryReads})`, () => registryReads > afterFirst);
 
         // A stopped check asks nothing more.
-        links.stop();
+        await links.stop();
         assert.equal(links.running(), false, 'the check is stopped');
-        await sleep(100);                                    // a run that had already started finishes; nothing new is asked
         const afterStop = registryReads;
         await sleep(150);
         assert.equal(registryReads, afterStop, 'a stopped check asks nothing more');
@@ -69,14 +68,14 @@ const until = async (what, holds, ms = 5000) => {
         const fresh = startTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl, now: clock, intervalMs: 10000, tickMs: 25 });
         await sleep(100);
         assert.equal(registryReads, afterStop, 'and no target is asked');
-        fresh.stop();
+        await fresh.stop();
 
         // A week later the run happens again.
         const later = startTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl,
             now: () => NOW + 8 * 86400000, intervalMs: 10000, tickMs: 25 });
         await sleep(100);
         assert.equal(registryReads, afterStop + 1, 'the registry is read once more');
-        later.stop();
+        await later.stop();
 
         console.log('term links boot: the weekly run with the service, the fresh one and the week later pass');
     } finally {

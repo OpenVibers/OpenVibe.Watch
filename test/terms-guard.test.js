@@ -73,10 +73,10 @@ const { startTermLinks } = require('../server/terms-links');
     assert.equal(health.refused[0].why, 'the host answers with a private address', 'the reason says why');
 
     // ── the weekly timer, as the service starts it ───────────────────────
-    const stubDb = { prepare: () => ({ run: async () => ({ changes: 0 }), all: async () => [] }) };
+    const stubDb = { prepare: () => ({ get: async () => null, run: async () => ({ changes: 0 }), all: async () => [] }) };
     const started = startTermLinks({ db: stubDb, registryUrl: 'https://openvibe.network', targetFetchImpl: async () => ({ status: 200 }) });
     assert.equal(started.running(), true, 'the weekly run is on');
-    started.stop();
+    await started.stop();
     assert.equal(started.running(), false, 'and it stops');
     const off = startTermLinks({ db: stubDb, registryUrl: 'https://openvibe.network', targetFetchImpl: async () => ({ status: 200 }), enabled: false });
     assert.equal(off.running(), false, 'a worker that is off starts no weekly run');
@@ -89,7 +89,7 @@ const { startTermLinks } = require('../server/terms-links');
     assert.ok(boot.includes('guardedFetch(spacedFetcher(fetcher, spacer))'), 'and the check goes out through the service\'s guard, spaced like every other fetch');
     assert.ok(boot.includes('enabled: config.worker.enabled'), 'and only when the worker is on');
     assert.ok(boot.includes('targetFetchImpl: guarded'), 'and the targets go out through that same guard');
-    assert.ok(boot.includes('termLinks.stop()'), 'and the service stops it again');
+    assert.ok(boot.includes('await termLinks.stop()'), 'and the service drains it before closing the database');
     assert.ok(boot.includes('termLinks, keys'), 'and hands out the handle');
 
     console.log('term guard: the adapter, the refused name, the timer and the boot line pass');
