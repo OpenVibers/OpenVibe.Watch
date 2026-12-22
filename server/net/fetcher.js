@@ -23,7 +23,7 @@ class FetchError extends Error {
 }
 
 function createFetcher({ guard, userAgent, timeoutMs = 20000, maxBytes = 5 * 1024 * 1024, maxRedirects = 5 }) {
-    function once(url, method, headers, deadline, capBytes) {
+    function once(url, method, headers, deadline, capBytes, skipBody) {
         return new Promise((resolve, reject) => {
             const mod = url.protocol === 'https:' ? https : http;
             const remaining = deadline - Date.now();
@@ -46,6 +46,12 @@ function createFetcher({ guard, userAgent, timeoutMs = 20000, maxBytes = 5 * 102
                 if (method === 'HEAD') {
                     res.resume();
                     return done(resolve, { status, headers: res.headers, body: null, bytes: 0 });
+                }
+                // The caller wants the status only (the term link check): a page larger than the cap is still a page
+                // that answers, so the body is dropped the moment the status is known.
+                if (skipBody) {
+                    done(resolve, { status, headers: res.headers, body: null, bytes: 0 });
+                    return res.destroy();
                 }
                 const declared = Number(res.headers['content-length']);
                 if (Number.isFinite(declared) && declared > capBytes && status === 200) {
@@ -88,7 +94,7 @@ function createFetcher({ guard, userAgent, timeoutMs = 20000, maxBytes = 5 * 102
         });
     }
 
-    async function fetchUrl(input, { method = 'GET', headers = {}, etag = null, lastModified = null, beforeHop = null, capBytes = maxBytes, sensitiveHeaders = [] } = {}) {
+    async function fetchUrl(input, { method = 'GET', headers = {}, etag = null, lastModified = null, beforeHop = null, capBytes = maxBytes, sensitiveHeaders = [], skipBody = false } = {}) {
         const verb = String(method).toUpperCase() === 'HEAD' ? 'HEAD' : 'GET';
         const deadline = Date.now() + timeoutMs;
         let url;
@@ -102,7 +108,7 @@ function createFetcher({ guard, userAgent, timeoutMs = 20000, maxBytes = 5 * 102
         if (etag) h['If-None-Match'] = etag;
         if (lastModified) h['If-Modified-Since'] = lastModified;
         for (let hop = 0; ; hop++) {
-            const r = await once(url, verb, h, deadline, capBytes);
+            const r = await once(url, verb, h, deadline, capBytes, skipBody);
             if (!r.redirect) return { kind: 'response', status: r.status, headers: r.headers, body: r.body, bytes: r.bytes, finalUrl: url.toString() };
             if (hop >= maxRedirects) throw new FetchError('too_many_redirects', `more than ${maxRedirects} redirects`);
             let next;
@@ -123,4 +129,44 @@ function createFetcher({ guard, userAgent, timeoutMs = 20000, maxBytes = 5 * 102
     return { fetchUrl };
 }
 
-module.exports = { createFetcher, FetchError };
+/**
+ * A fetch-shaped view of the guarded fetcher, for the code that was written against fetch() and must not
+ * go around the guard (the term link check). The same guard, the same refusals, the same deadline - only
+ * the shape differs: { status, ok, headers.get(name), json(), text() }.
+ *
+ * A refusal by the guard - a name that answers with a private address, a port that is not allowed, a URL
+ * that is not one - comes out as the fetcher's error with the guard's code on it, so the caller can tell
+ * "never asked" from "asked and did not answer".
+ */
+function guardedFetch(fetcher) {
+    return async function guarded(url, { method = 'GET', headers = {}, signal = null, beforeHop = null, skipBody = false } = {}) {
+        const request = fetcher.fetchUrl(url, { method, headers, beforeHop, skipBody });
+        request.catch(() => {});   // the loser of the race below must stay quiet
+        const abort = signal ? aborted(signal) : null;
+        if (abort) abort.catch(() => {});   // and so must the loser when the request answers first
+        const res = abort ? await Promise.race([request, abort]) : await request;
+        const body = res.body ? res.body.toString('utf8') : '';
+        return {
+            status: res.status,
+            ok: res.status >= 200 && res.status < 300,
+            headers: {
+                get: (name) => {
+                    const value = res.headers[String(name).toLowerCase()];
+                    return value == null ? null : String(value);
+                },
+            },
+            json: async () => JSON.parse(body),
+            text: async () => body,
+        };
+    };
+}
+
+/** The promise that loses when the caller's signal fires: the caller stops waiting, the request ends by itself. */
+function aborted(signal) {
+    return new Promise((_, reject) => {
+        if (signal.aborted) return reject(new FetchError('timeout', 'the caller gave up'));
+        signal.addEventListener('abort', () => reject(new FetchError('timeout', 'the caller gave up')), { once: true });
+    });
+}
+
+module.exports = { createFetcher, guardedFetch, FetchError };
