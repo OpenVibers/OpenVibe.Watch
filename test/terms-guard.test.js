@@ -34,6 +34,29 @@ const { startTermLinks } = require('../server/terms-links');
         await new Promise((resolve) => server.close(resolve));
     }
 
+    // ── the caller's policy at every hop, and the status without the body ───
+    const big = Buffer.alloc(6 * 1024 * 1024, 0x61);
+    const hop = http.createServer((req, reply) => {
+        if (req.url === '/moved') { reply.writeHead(302, { location: '/landing' }); return reply.end(); }
+        if (req.url === '/big') { reply.writeHead(200, { 'content-type': 'text/html', 'content-length': String(big.length) }); return reply.end(big); }
+        reply.writeHead(200, { 'content-type': 'text/html' }); reply.end('<p>ok</p>');
+    });
+    await new Promise((resolve) => hop.listen(0, '127.0.0.1', resolve));
+    const hopPort = hop.address().port;
+    try {
+        const ask = guardedFetch(createFetcher({ guard: createGuard({ allowPrivateHosts: ['127.0.0.1'], allowedPorts: [hopPort] }), userAgent: 'OpenVibe.Watch term link check' }));
+        const base = 'http://127.0.0.1:' + hopPort;
+        assert.equal((await ask(base + '/moved')).status, 200, 'a redirect is followed when the caller has no policy');
+        await assert.rejects(() => ask(base + '/moved', { beforeHop: (next) => next.pathname === '/landing' ? { refuse: 'not https' } : null }),
+            (err) => err.code === 'hop_refused' && err.message === 'not https', 'and the caller\'s policy decides on the hop');
+        await assert.rejects(() => ask(base + '/big'), (err) => err.code === 'too_large', 'a page over the cap is too large when the body is wanted');
+        const statusOnly = await ask(base + '/big', { skipBody: true });
+        assert.equal(statusOnly.status, 200, 'and a page over the cap answers with its status when only the status is wanted');
+        assert.equal(await statusOnly.text(), '', 'with no body');
+    } finally {
+        await new Promise((resolve) => hop.close(resolve));
+    }
+
     // ── a public name that answers with a private address ────────────────
     const looked = [];
     const guard = createGuard({ lookupImpl: (host, opts, cb) => { looked.push(host); cb(null, [{ address: '127.0.0.1', family: 4 }]); } });
@@ -55,13 +78,16 @@ const { startTermLinks } = require('../server/terms-links');
     assert.equal(started.running(), true, 'the weekly run is on');
     started.stop();
     assert.equal(started.running(), false, 'and it stops');
+    const off = startTermLinks({ db: stubDb, registryUrl: 'https://openvibe.network', targetFetchImpl: async () => ({ status: 200 }), enabled: false });
+    assert.equal(off.running(), false, 'a worker that is off starts no weekly run');
 
     // ── and the service is what starts it ────────────────────────────────
     // This repo has no test that boots the service, so the boot line itself is checked here: the weekly
     // check is started, and it goes out through the service's own guard.
     const boot = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
     assert.ok(boot.includes('startTermLinks('), 'the service starts the weekly term check');
-    assert.ok(boot.includes('guardedFetch(fetcher)'), 'and the check goes out through the service\'s guard');
+    assert.ok(boot.includes('guardedFetch(spacedFetcher(fetcher, spacer))'), 'and the check goes out through the service\'s guard, spaced like every other fetch');
+    assert.ok(boot.includes('enabled: config.worker.enabled'), 'and only when the worker is on');
     assert.ok(boot.includes('targetFetchImpl: guarded'), 'and the targets go out through that same guard');
     assert.ok(boot.includes('termLinks.stop()'), 'and the service stops it again');
     assert.ok(boot.includes('termLinks, keys'), 'and hands out the handle');

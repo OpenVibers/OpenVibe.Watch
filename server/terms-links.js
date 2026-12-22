@@ -82,7 +82,11 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
         const cursor = row?.cursor ?? null;
         const sorted = all.slice().sort(byId);
         const start = cursor ? sorted.findIndex((t) => byId(t, { id: cursor }) > 0) : 0;
-        const terms = (start < 0 ? sorted : sorted.slice(start)).slice(0, MAX_TERMS);
+        const rest = start < 0 ? sorted : sorted.slice(start);
+        const terms = rest.slice(0, MAX_TERMS);
+        // A run that reached the end of the registry starts the next one at the first term again: a cursor left on
+        // the last id would make the next run ask only the terms that sort after it - one new term, and nothing else.
+        const atEnd = terms.length >= rest.length;
         if (all.length > terms.length) log.warn(`[terms] the registry carries ${all.length} terms; this run asked ${terms.length} of them, from ${cursor || 'the first'}`);
         const health = await checkTargets({ terms, fetchImpl: askWith, timeoutMs: ASK_TIMEOUT_MS });
         const broken = new Map((health.broken || []).map((t) => [t.id, t]));
@@ -104,7 +108,7 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
                 });
                 rows++;
             }
-            const last = terms.length ? String(terms[terms.length - 1]?.id || '') : cursor;
+            const last = terms.length && !atEnd ? String(terms[terms.length - 1]?.id || '') : null;
             await finish.run({ at, cursor: last });
         });
         return { ran: true, checked: health.checked, broken: broken.size, refused: refused.size, rows };
@@ -157,9 +161,11 @@ function createTermLinks({ db, registryUrl = 'https://openvibe.network', fetchIm
  * The weekly check, as the service starts it: the run and its timer, ready to be stopped with the service.
  * The service starts this one (server/index.js); the timer never keeps the process alive.
  */
-function startTermLinks({ db, registryUrl = 'https://openvibe.network', fetchImpl = null, targetFetchImpl = null, log = console }) {
+function startTermLinks({ db, registryUrl = 'https://openvibe.network', fetchImpl = null, targetFetchImpl = null, log = console, enabled = true }) {
     const links = createTermLinks({ db, registryUrl, fetchImpl, targetFetchImpl, log });
-    links.start();
+    // A worker that is off asks nothing: no claim, no targets, no rows. The service passes its own switch
+    // (server/index.js); a caller that passes none gets the weekly run.
+    if (enabled) links.start();
     return links;
 }
 

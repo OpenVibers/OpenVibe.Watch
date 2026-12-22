@@ -151,14 +151,22 @@ async function checkTargets({ terms = [], fetchImpl = guardedTargetFetch(), time
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         let status = 0;
         try {
-            const res = await fetchImpl(verdict.url, { method: 'GET', redirect: 'manual', signal: controller.signal, headers: { 'user-agent': 'OpenVibe.Watch term link check' } });
+            const res = await fetchImpl(verdict.url, {
+                method: 'GET', redirect: 'manual', signal: controller.signal, headers: { 'user-agent': 'OpenVibe.Watch term link check' },
+                // The check wants the status, not the page: a working page larger than the fetcher's cap is healthy.
+                skipBody: true,
+                // The same policy at every hop: a redirect to a plain http page, a private host or a page with
+                // credentials in it is not a page this check asks.
+                beforeHop: (next) => { const hop = allowed(next.toString()); return hop.ok ? null : { refuse: hop.why }; },
+            });
             status = Number(res?.status) || 0;
         } catch (err) {
             const why = REFUSALS[err?.code];
             if (why) {
                 // The guard refused the address (a name that answers with a private address, a port that is
-                // not allowed): the target was never asked, so it is refused with the reason.
-                out.refused.push({ id, label, url: verdict.url, why });
+                // not allowed), or the policy refused a redirect hop: the page it would land on was never asked,
+                // so it is refused with the reason.
+                out.refused.push({ id, label, url: verdict.url, why: err.code === 'hop_refused' && err.message ? `${why} (${err.message})` : why });
                 continue;
             }
             status = 0;

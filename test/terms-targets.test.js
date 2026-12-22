@@ -65,6 +65,26 @@ const terms = [
     const moved = await checkTargets({ terms: [{ id: 'moved', label: 'Moved', url: 'https://openvibe.live/docs/new' }], fetchImpl: async () => ({ status: 301 }) });
     assert.equal(moved.broken.length, 0, 'a redirect is healthy');
 
+    // the check asks for the status, not the page, and holds its own policy at every hop
+    let askedOpts = null;
+    const hopHealth = await checkTargets({ terms: [{ id: 'hop', label: 'Hop', url: 'https://openvibe.live/docs/hop' }], fetchImpl: async (url, opts) => {
+        askedOpts = opts;
+        const verdict = await opts.beforeHop(new URL('http://openvibe.live/docs/hop-landing'));
+        if (verdict && verdict.refuse) throw Object.assign(new Error(verdict.refuse), { code: 'hop_refused' });
+        return { status: 200 };
+    } });
+    assert.equal(askedOpts.skipBody, true, 'the check asks for the status, not the page');
+    assert.equal(hopHealth.checked, 0, 'a redirect to a plain http page is never asked');
+    assert.equal(hopHealth.refused.length, 1, 'it is refused');
+    assert.equal(hopHealth.refused[0].why, 'a redirect hop was refused (not https)', 'and the reason says why');
+    const httpsHop = await checkTargets({ terms: [{ id: 'hop', label: 'Hop', url: 'https://openvibe.live/docs/hop' }], fetchImpl: async (url, opts) => {
+        const verdict = await opts.beforeHop(new URL('https://openvibe.live/docs/hop-landing'));
+        if (verdict && verdict.refuse) throw Object.assign(new Error(verdict.refuse), { code: 'hop_refused' });
+        return { status: 200 };
+    } });
+    assert.equal(httpsHop.checked, 1, 'a redirect that stays https is followed');
+    assert.equal(httpsHop.broken.length, 0, 'and the page it lands on decides');
+
     // a page that cannot be reached is broken with the status 0
     const unreachable = await checkTargets({ terms: [{ id: 'dead', label: 'Dead', url: 'https://openvibe.live/docs/dead' }], fetchImpl: async () => { throw new Error('connection refused'); } });
     assert.equal(unreachable.broken.length, 1, 'a page that cannot be reached is broken');

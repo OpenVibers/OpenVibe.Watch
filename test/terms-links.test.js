@@ -147,6 +147,28 @@ const { DEFAULT_TIMEOUT_MS } = require('../server/terms');
         const tailRun = await tail.run();
         assert.equal(tailRun.checked, 5, 'and the next run carries on where it stopped');
 
+        // A run that reached the end of the registry starts the next one at the first term again: a term that joined
+        // after it sorts after the last id the finished run saw, and every link that was already there still gets
+        // its weekly row.
+        const joined = [];
+        const joinFetch = async (url) => {
+            if (String(url).includes('/api/v1/terms')) return { status: 200, json: async () => ({ version: '13', terms: joined }) };
+            return { status: 200 };
+        };
+        joined.push({ id: 'alpha', label: 'Alpha', url: 'https://openvibe.live/docs/alpha' },
+            { id: 'beta', label: 'Beta', url: 'https://openvibe.live/docs/beta' });
+        const firstPass = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: joinFetch,
+            now: () => Date.parse('2027-02-01T12:00:00.000Z') });
+        assert.equal((await firstPass.run()).checked, 2, 'the first run asks both terms');
+        joined.push({ id: 'gamma', label: 'Gamma', url: 'https://openvibe.live/docs/gamma' });
+        const secondPass = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: joinFetch,
+            now: () => Date.parse('2027-02-08T12:00:00.000Z') });
+        const secondRun = await secondPass.run();
+        assert.equal(secondRun.checked, 3, 'the next run asks every term again, the new one with them');
+        assert.equal(secondRun.rows, 3, 'and leaves a row for each');
+        const alphaRows = Number(await db.prepare("SELECT count(*) AS n FROM term_link_checks WHERE term_id = 'alpha'").pluck().get());
+        assert.equal(alphaRows, 2, 'the term that was already there has its weekly row');
+
         // A run that fails half way through leaves nothing behind: one run, one transaction.
         const brokenRow = createTermLinks({ db, registryUrl: 'https://openvibe.network', fetchImpl: brokenRowFetch,
             now: () => Date.parse('2027-01-06T12:00:00.000Z') });
