@@ -168,7 +168,56 @@ const STATUS_WORDS = { active: 'Active', paused: 'Paused', disabled: 'Disabled',
 const statusWords = (status) => STATUS_WORDS[status] || String(status || 'unknown');
 const statusKind = (status) => (status === 'active' ? 'ok' : status === 'paused' ? 'warn' : status === 'failed' ? 'bad' : '');
 
+/** A wait in rounded words: "40 minutes", "2 hours", "3 days". */
+function durationWords(ms) {
+    const min = Math.max(1, Math.round(Number(ms) / 60000));
+    const unit = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+    if (min < 60) return unit(min, 'minute');
+    if (min < 48 * 60) return unit(Math.round(min / 6) / 10, 'hour');
+    return unit(Math.round(min / 1440), 'day');
+}
+
+/** The source kinds whose checks send the site's own ETag/Last-Modified back (carriers/http.js conditionalGet). */
+const CONDITIONAL_KINDS = new Set(['http', 'feed', 'api']);
+
+/**
+ * How a watch checks, for its owner only: the validator Watch holds for the source and the wait before the next
+ * check, from the recorded state (never recomputed). `endpoint` is check.endpointOf()'s answer, `undefined` when
+ * that lookup failed (said as such, never as "none"). → [[term, html], …]; empty for a watch that does not poll.
+ */
+function checkingFacts(view, endpoint, now = Date.now()) {
+    const facts = [];
+    const h = view.health || {};
+    if (!view.cadence || !view.cadence.every_sec) return facts;
+    if (CONDITIONAL_KINDS.has(view.source.kind) && view.source.url) {
+        let words;
+        if (view.source.conditional === false) words = 'Off for this watch: every check reads the whole answer.';
+        else if (endpoint === undefined) words = 'Could not be read just now. Reload to try again.';
+        else if (!endpoint || !endpoint.read) words = 'Not known yet: the first good answer shows whether the site gives an ETag or Last-Modified.';
+        else if (endpoint.etag || endpoint.last_modified) {
+            const which = endpoint.etag && endpoint.last_modified ? 'its ETag and Last-Modified' : (endpoint.etag ? 'its ETag' : 'its Last-Modified date');
+            words = `Yes, with ${which}: the next check asks “changed?” first, and “not modified” costs no body.`;
+        } else words = 'No: the site gave no ETag or Last-Modified, so each check reads the whole answer.';
+        facts.push(['Asks first', html`${words}${endpoint && endpoint.last_fetch_at
+            ? html`<br><span class="muted small">The site last answered${endpoint.last_status != null ? ` HTTP ${endpoint.last_status}` : ''} at ${time(endpoint.last_fetch_at)}.</span>` : ''}`]);
+    }
+    if (view.status !== 'active') return facts;
+    const notBefore = h.not_before ? Date.parse(h.not_before) : 0;
+    const failures = Number(h.consecutive_failures) || 0;
+    if (notBefore > now) {
+        facts.push(['Waiting', html`The site asked Watch to wait (<code>Retry-After</code>): no check before ${time(h.not_before)}.`]);
+    } else if (failures > 0 && h.last_check_at && h.next_due_at) {
+        const gap = Date.parse(h.next_due_at) - Date.parse(h.last_check_at);
+        const every = view.cadence.every_sec * 1000;
+        facts.push(['Backoff', gap > every
+            ? html`The next check waits ${durationWords(gap)}, not ${durationWords(every)}, because the last ones failed. One good answer goes back to ${everyWords(view.cadence.every_sec)}; five failures in a row pause the watch.`
+            : html`Not yet: the next check keeps ${everyWords(view.cadence.every_sec)}. Another failure doubles the wait; five in a row pause the watch.`]);
+    }
+    return facts;
+}
+
 module.exports = {
+    checkingFacts, durationWords,
     inWords, conditionSentence, conditionWords, extractionWords, valueWords, evidenceWords, everyWords, stateWords, stateKind,
     statusWords, statusKind, host, short, CADENCES, CADENCE_OPTIONS, MIN_CADENCE_SEC,
 };

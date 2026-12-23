@@ -453,7 +453,22 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
         return await st.runs.all(watch_id, b, limit);
     }
 
-    return { run, list, runView, inflight: () => [...inflight], FAILURE_STATES };
+    /**
+     * What Watch holds for a source address, for its owner's page: whether a validator is held (never its value),
+     * whether a good answer was ever read, and what the site last answered. null when nothing was fetched yet.
+     */
+    async function endpointOf(watch_id, url) {
+        if (!url) return null;
+        const row = await st.endpoint.get(watch_id, url);
+        if (!row) return null;
+        return {
+            etag: Boolean(row.etag), last_modified: Boolean(row.last_modified), read: row.last_body_hash != null,
+            last_status: row.last_status == null ? null : Number(row.last_status),
+            last_fetch_at: row.last_fetch_at == null ? null : new Date(Number(row.last_fetch_at)).toISOString(),
+        };
+    }
+
+    return { run, list, runView, endpointOf, inflight: () => [...inflight], FAILURE_STATES };
 }
 
 module.exports = { createCheck, FAILURE_STATES };

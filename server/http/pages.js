@@ -977,6 +977,13 @@ ${table(['When', 'Value', 'Changed', 'Condition'], obsRows, { empty: 'No observa
         const hookAddress = hookProvider === 'email' && ctx.webhookSources.addressOf ? await ctx.webhookSources.addressOf(row.id) : null;
         const hookYoutube = hookProvider === 'youtube' && ctx.webhookSources.youtubeOf ? await ctx.webhookSources.youtubeOf(row.id) : null;
         const mailIn = !!(config.mailIn && config.mailIn.ingressSecret);
+        // The validator and wait shown to the owner only (a shared reader's page never gets them). A failed lookup is
+        // `undefined`, said as "could not be read", never as "the site gave none".
+        const endpoint = check.endpointOf ? await check.endpointOf(row.id, v.source.url || null).catch((err) => {
+            log.warn(`[Watch] ${row.id}: the endpoint state was not read: ${err.message}`);
+            return undefined;
+        }) : undefined;
+        const checking = W.checkingFacts(v, endpoint);
         const configuredActions = (v.action || []).map((a) => a.kind === 'actor-agent'
             ? html`<div>Run agent <a href="https://openvibe.actor/me/agents/${a.agent_id}"><code>${a.agent_id}</code></a>${a.note ? html` — ${a.note}` : ''}</div>`
             : a.kind === 'codes-run'
@@ -1066,6 +1073,8 @@ ${v.source.kind === 'webhook' && hookYoutube
 ${v.health.consecutive_failures ? html`<dt>Failing</dt><dd>${v.health.consecutive_failures} check(s) in a row</dd>` : ''}
 <dt>Last value</dt><dd>${latest ? W.valueWords(latest.value, 200) : html`<span class="muted">nothing recorded yet</span>`}</dd>
 </dl>
+${checking.length ? html`<section aria-labelledby="h-checking"><h2 id="h-checking">How this watch checks</h2>
+<dl class="facts">${checking.map(([term, words]) => html`<dt>${term}</dt><dd>${words}</dd>`)}</dl></section>` : ''}
 ${actionForms}
 ${unarmed ? html`<p class="muted small">This watch has not started its cadence. Arm it to begin checking; the test check is not repeated by itself.</p>` : ''}
 <section aria-labelledby="h-obs"><h2 id="h-obs">Observation history</h2>
