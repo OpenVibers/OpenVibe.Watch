@@ -131,7 +131,7 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
     const accountSend = givenSend || (config.oauth.clientSecret
         ? createNetworkSender({ networkInternalUrl: config.networkInternalUrl, clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret, fetch: fetchImpl })
         : null);
-    const app = await createApp({ config, env, db, registry, check, observations, scheduler, auth, outbox, actions, now, log, limitsNow, sessions, keyStore, siteLimits, accountData, accountSend, eventSources, webhookSources, billing, providerRates,
+    const app = await createApp({ config, env, db, registry, check, observations, scheduler, auth, outbox, actions, now, log, limitsNow, sessions, keyStore, siteLimits, accountData, accountSend, eventSources, webhookSources, billing, providerRates, fetchImpl,
         onConfigActivate: async (values) => {
             if (!providerRates) return;
             if (!values.enabled) return providerRates.stop();
@@ -198,7 +198,11 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
             server.closeAllConnections?.();
             await new Promise(resolve => server.close(() => resolve()));
         }
-        if (!givenDb) await db.close();
+        try {
+            if (!givenDb) await db.close();
+        } finally {
+            await app.locals.traffic?.stop();   // last: it never takes longer than 1 s, after the database has had its time
+        }
     }
 
     return { config, db, registry, eventSources, webhookSources, observations, guard, fetcher, spacer, carriers, extract, condition, check, scheduler, outbox, actions, billing, providerRates, termLinks, keys, keyLoaded, auth, sessions, keyStore, siteLimits, accountData, app, server, close };

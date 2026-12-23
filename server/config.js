@@ -27,6 +27,7 @@ function load(env = process.env) {
     const port = int(env.PORT, 4730);
     const networkUrl = strip(env.OV_NETWORK_URL || 'https://openvibe.network');
     const networkInternalUrl = strip(env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000');
+    const drill = env.WATCH_DRILL === '1' || env.WATCH_DRILL === 'true';
     // The JWKS the SDK's client (openvibe-sdk/auth jwksClient) fetches, caches and keeps fresh; one URL,
     // since the SDK keeps one client per URL. Defaults to Network's internal JWKS.
     const jwksUrl = strip(env.OV_NETWORK_JWKS_URL || `${networkInternalUrl}/api/.well-known/jwks`);
@@ -38,6 +39,8 @@ function load(env = process.env) {
         isProduction,
         serviceId: 'watch',
         baseUrl,
+        // Restore drills (WATCH_DRILL=1): request analytics stays off (server/app.js).
+        drill,
         // The public site is behind nginx (and Cloudflare): trust the proxy's forwarded address, as the
         // API's own limits and same-origin checks need the real client. 0 disables it (tests).
         trustProxy: env.TRUST_PROXY != null ? Number(env.TRUST_PROXY) : 1,

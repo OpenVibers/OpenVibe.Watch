@@ -18,6 +18,7 @@ const { instrument } = require('openvibe-shared/metrics');
 const { createRelease } = require('openvibe-shared/release');
 const cache = require('openvibe-shared/cache-policy');
 const { createWatchReadiness, registerWatchGauges } = require('./observability');
+const { analytics } = require('openvibe-sdk');
 const { createSso } = require('./auth/sso');
 const { createPageRoutes } = require('./http/pages');
 const { createSharing } = require('./sharing');
@@ -92,6 +93,15 @@ async function createApp({ config, db, registry, check, observations, scheduler,
     // GET /metrics answers direct loopback callers only (Track O).
     const metrics = instrument(app, { service: 'watch', release: release.release });
     app.use(require('openvibe-sdk/service').telemetryMiddleware);   // request telemetry: a no-op until server/index.js calls telemetry.init()
+    // Request analytics (plan-analytics-1219, openvibe-sdk analytics.forService): one event per finished request to
+    // Network's ingest. Null, nothing mounted, without ANALYTICS_INGEST_URL or in a restore drill; server/index.js stops it last.
+    const traffic = analytics.forService({
+        service: 'Watch', baseUrl: config.baseUrl, networkUrl: config.networkInternalUrl,
+        clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret,
+        mounts: ['/auth', '/shared'], drill: config.drill, env, log, fetch: fetchImpl,
+    });
+    app.locals.traffic = traffic;
+    if (traffic) app.use(traffic);
     registerWatchGauges(metrics.registry, { db, watches: registry, check, observations, outbox, now });
     // D11 owner settings (watch.provider_rates): the switch is read through the store, env pins winning.
     const providerRatesConfig = await createProviderRatesConfig({ db, auth, config, env, log, onActivate: onConfigActivate });
