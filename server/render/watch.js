@@ -57,7 +57,7 @@ function extractionWords(extraction) {
     if (e.kind === 'html' || e.kind === 'css') return e.selector ? html`the text of <code>${e.selector}</code>` : 'the page text';
     if (e.kind === 'regex') return html`the first match of <code>${e.selector}</code>`;
     if (e.kind === 'json' || e.kind === 'jsonpath') return e.value_path ? html`the value at <code>${e.value_path}</code>` : 'the value';
-    if (e.kind === 'ai') return 'an AI reading (not supported yet)';
+    if (e.kind === 'ai') return 'an AI reading (only if allowed)';
     return 'the value';
 }
 

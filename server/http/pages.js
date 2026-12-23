@@ -1324,7 +1324,7 @@ ${table(['State', 'In plain words'], [
                     ['parse_error', 'The answer could not be read as what the watch expected.'],
                     ['rate_limited', 'The site asked Watch to wait.'],
                     ['budget_exceeded', "The watch's own budget was reached."],
-                    ['skipped', 'This kind of check is not run yet (or an AI reading is not supported yet). Nothing was fetched.'],
+                    ['skipped', 'This kind of check is not run yet, an AI reading was not allowed, or the watch changed during the check. No value was kept.'],
                     ['disabled', 'The watch is paused, disabled or failing, so it was not checked.'],
                 ].map(([state, words]) => [html`<code>${state}</code>`, words]))}
 <h2>Before it arms</h2>
