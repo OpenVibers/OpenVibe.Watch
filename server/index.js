@@ -19,7 +19,7 @@ const { createActorTasks } = require('./actor');
 const { createProjects, createRunJobs } = require('./run-jobs');
 const { createCodesTasks } = require('./codes-tasks');
 const { createMachines } = require('./machines');
-const { createFetcher } = require('./net/fetcher');
+const { createFetcher, guardedFetch } = require('./net/fetcher');
 const { createSpacer } = require('./spacer');
 const { createCarriers } = require('./carriers');
 const { extract } = require('./extract');
@@ -29,6 +29,7 @@ const { createWatchBilling } = require('./billing');
 const { createScheduler } = require('./scheduler');
 const { createEventSources } = require('./event-sources');
 const { createWebhookSources } = require('./webhook-sources');
+const { startTermLinks } = require('./terms-links');
 const { createProviderRates } = require('./provider-rates');
 const { createServiceOutbox } = require('openvibe-sdk/events');
 const { validate } = require('openvibe-contracts');
@@ -141,6 +142,11 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
     actions.start();
     if (billing.enabled) billing.start();
     if (providerRates && config.worker.enabled) providerRates.start();
+    // The term registry's link health, checked weekly (plan-link-graph-1218.md, piece 7): the check asks our own
+    // public pages, so it goes out through the same guard as every other fetch - a public name that answers with a
+    // private address is refused at connect time and never asked.
+    const guarded = guardedFetch(spacedFetcher(fetcher, spacer));
+    const termLinks = startTermLinks({ db, registryUrl: config.networkUrl, fetchImpl: guarded, targetFetchImpl: guarded, now, log, enabled: config.worker.enabled });
     const pruneTimer = setInterval(async () => {
         try { await observations.prune(); } catch (err) { log.error(`[observations] prune: ${err.message}`); }
         try { await eventSources.prune(); } catch (err) { log.error(`[event-sources] prune: ${err.message}`); }
@@ -177,6 +183,7 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
         if (subscriptions) subscriptions.stop();
         eventSources.stop();
         keys.stop();
+        await termLinks.stop();
         await scheduler.stop();
         if (providerRates) await providerRates.stop();
         await actions.stop();
@@ -190,7 +197,7 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
         if (!givenDb) await db.close();
     }
 
-    return { config, db, registry, eventSources, webhookSources, observations, guard, fetcher, spacer, carriers, extract, condition, check, scheduler, outbox, actions, billing, providerRates, keys, keyLoaded, auth, sessions, keyStore, siteLimits, accountData, app, server, close };
+    return { config, db, registry, eventSources, webhookSources, observations, guard, fetcher, spacer, carriers, extract, condition, check, scheduler, outbox, actions, billing, providerRates, termLinks, keys, keyLoaded, auth, sessions, keyStore, siteLimits, accountData, app, server, close };
 }
 
 /**
