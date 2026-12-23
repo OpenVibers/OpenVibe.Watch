@@ -27,7 +27,6 @@ function load(env = process.env) {
     const port = int(env.PORT, 4730);
     const networkUrl = strip(env.OV_NETWORK_URL || 'https://openvibe.network');
     const networkInternalUrl = strip(env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000');
-    // Restore drills (WATCH_DRILL=1): background jobs and outbound reporting stay off.
     const drill = env.WATCH_DRILL === '1' || env.WATCH_DRILL === 'true';
     // The JWKS the SDK's client (openvibe-sdk/auth jwksClient) fetches, caches and keeps fresh; one URL,
     // since the SDK keeps one client per URL. Defaults to Network's internal JWKS.
@@ -40,15 +39,8 @@ function load(env = process.env) {
         isProduction,
         serviceId: 'watch',
         baseUrl,
-        // Restore drills (WATCH_DRILL=1): background jobs and outbound reporting stay off.
+        // Restore drills (WATCH_DRILL=1): request analytics stays off (server/app.js).
         drill,
-        // Analytics P1 collect (plan-analytics-1219): the SDK collector posts one bounded event per finished
-        // request to Network's ingest with Watch's own service token (network.analytics.ingest). Unset
-        // ANALYTICS_INGEST_URL: off, nothing mounted or sent (see ./analytics.js).
-        analytics: {
-            ingestUrl: strip(env.ANALYTICS_INGEST_URL || ''),
-            visitorKey: String(env.ANALYTICS_VISITOR_KEY || '').trim(),
-        },
         // The public site is behind nginx (and Cloudflare): trust the proxy's forwarded address, as the
         // API's own limits and same-origin checks need the real client. 0 disables it (tests).
         trustProxy: env.TRUST_PROXY != null ? Number(env.TRUST_PROXY) : 1,

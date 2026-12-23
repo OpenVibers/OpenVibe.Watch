@@ -193,8 +193,11 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
             server.closeAllConnections?.();
             await new Promise(resolve => server.close(() => resolve()));
         }
-        if (app.locals.analytics) await app.locals.analytics.stop();
-        if (!givenDb) await db.close();
+        try {
+            if (!givenDb) await db.close();
+        } finally {
+            await app.locals.traffic?.stop();   // last: it never takes longer than 1 s, after the database has had its time
+        }
     }
 
     return { config, db, registry, eventSources, webhookSources, observations, guard, fetcher, spacer, carriers, extract, condition, check, scheduler, outbox, actions, billing, providerRates, termLinks, keys, keyLoaded, auth, sessions, keyStore, siteLimits, accountData, app, server, close };
