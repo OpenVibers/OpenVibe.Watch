@@ -122,6 +122,14 @@ function load(env = process.env) {
             botUrl: (env.WATCH_BOT_URL || 'http://127.0.0.1:4630').replace(/\/+$/, ''),
         },
 
+        // The run carrier (server/carriers/run.js): a run source checked by one bounded browser job on OpenVibe.Run. Off
+        // unless WATCH_RUN_CARRIER=1; the job's limits and lifetime are WATCH_RUN_CARRIER_TIMEOUT_MS (5 s to 10 min).
+        runCarrier: {
+            enabled: env.WATCH_RUN_CARRIER === '1',
+            timeoutMs: Math.min(600000, Math.max(5000, int(env.WATCH_RUN_CARRIER_TIMEOUT_MS, 120000))),
+            pollMs: Math.max(50, int(env.WATCH_RUN_CARRIER_POLL_MS, 2000)),
+        },
+
         // Who may use which named secret (server/secret-grants.js): a WATCH_CRED_* credential (owners and the origins
         // it may be sent to) or a WATCH_HOOK_* webhook key (owners). No grant, no use.
         secretGrants: createSecretGrants({ grants: parseGrants(env.WATCH_SECRET_GRANTS) }),

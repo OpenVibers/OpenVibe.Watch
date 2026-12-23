@@ -15,7 +15,8 @@
  *   webhook           step 5: a signed POST to /hooks/<watch id> runs the check with the delivery (carriers/webhook.js,
  *                     server/webhook-sources.js); a check with no delivery (Check now) answers watch.webhook_awaited
  *   node              step 7: a probe from the owner's own machine, through OpenVibe.Bot (carriers/node.js, contracts 0.167)
- *   run               step 6
+ *   run               step 6: one bounded browser job on OpenVibe.Run for the owner in the watch's project (carriers/run.js),
+ *                     only with WATCH_RUN_CARRIER=1 and a Run client; otherwise it is a kind with no carrier, below
  *
  * A kind whose carrier is not built yet is accepted by the registry (a watch may be defined before
  * its transport exists) but is NEVER fetched: choose() answers `watch.carrier_unavailable`, the
@@ -29,9 +30,10 @@ const { createEventCarrier } = require('./event');
 const { createWebhookCarrier } = require('./webhook');
 const { createNodeCarrier } = require('./node');
 const { createUsageCarrier } = require('./usage');
+const { createRunCarrier } = require('./run');
 
 /** The documented order. A source kind fixes its carrier; this is the order a watch would prefer. */
-const PREFERENCE = ['event', 'webhook', 'http', 'feed', 'api', 'node', 'usage'];
+const PREFERENCE = ['event', 'webhook', 'http', 'feed', 'api', 'node', 'usage', 'run'];
 
 /** The step of plan T18 that carries each kind this release does not. */
 const LATER = {
@@ -49,7 +51,8 @@ function unavailable(kind) {
     };
 }
 
-function createCarriers({ fetcher, config, log = console, machines = null, projectSecrets = null, codes = null, now = Date.now }) {
+function createCarriers({ fetcher, config, log = console, machines = null, projectSecrets = null, codes = null, runJobs = null, now = Date.now, sleep }) {
+    const runCarrier = config && config.runCarrier;
     const carriers = {
         http: createHttpCarrier({ fetcher, config, log, projectSecrets }),
         feed: createFeedCarrier({ fetcher, config, log, projectSecrets }),
@@ -61,6 +64,10 @@ function createCarriers({ fetcher, config, log = console, machines = null, proje
         // On Watch's own clock (start({ now })), so a window's reset is read against the same time as everything else.
         usage: createUsageCarrier({ codes, now }),
     };
+    // The last rung (carriers/run.js): only when it is switched on and Watch can reach Run, never in its place.
+    if (runCarrier && runCarrier.enabled && runJobs) {
+        carriers.run = createRunCarrier({ run: runJobs, timeoutMs: runCarrier.timeoutMs, pollMs: runCarrier.pollMs, now, ...(sleep ? { sleep } : {}) });
+    }
 
     /**
      * choose(watch, { input }) → { name, run } | { unavailable: { code, carrier, detail } }.
@@ -76,6 +83,9 @@ function createCarriers({ fetcher, config, log = console, machines = null, proje
         }
         const carrier = carriers[kind];
         if (!carrier) return { unavailable: unavailable(kind) };
+        if (kind === 'run' && watch.source.runtime !== 'browser') {
+            return { unavailable: { code: 'watch.carrier_unavailable', carrier: 'run', detail: `a run source checks with a browser through OpenVibe.Run; the ${watch.source.runtime} runtime is not checked. Nothing was fetched.` } };
+        }
         return { name: carrier.name, run: carrier.run };
     }
 

@@ -10,8 +10,8 @@
 **Status:** alpha (plan T18). The registry, the check engine, the pull carriers (`http`, `feed`, `api`), the push
 sources (OpenVibe events and signed webhooks), Link probes from the owner's own machine, the actions (a notification,
 an event, a webhook, an Actor task or agent run, a Run job, a Codes task) and the public site (sign-in, seven starting
-points, forms) exist. The Run rung (browser or code polling through OpenVibe.Run) and the `ai` extraction do not
-yet.  
+points, forms) exist. The Run rung (browser polling through OpenVibe.Run) is built but off (`WATCH_RUN_CARRIER`); code
+polling through Run and the `ai` extraction do not exist yet.  
 **Domain:** `openvibe.watch` (a public, server-rendered site at [Public site](#public-site); the API
 is loopback-only). Install steps: [Public host](#public-host).  
 **Plan:** OpenVibe End-to-End Realignment & Implementation Plan, revision 3 — T18 (Watch complete),
@@ -151,7 +151,7 @@ This release carries the pull rungs and event sources:
 | `api` | JSON/XML with `items_path` + `fields`, or the body itself | implemented |
 | `event` | delivered by OpenVibe.Events (see [Event sources](#event-sources)) | implemented |
 | `webhook` | a signed POST to `/hooks/<watch id>` (see [Webhook sources](#webhook-sources)) | implemented |
-| `run` | browser/code polling through OpenVibe.Run | step 6 |
+| `run` | one bounded browser job on OpenVibe.Run (see below) | step 6: built, off unless `WATCH_RUN_CARRIER=1` |
 | `node` | a probe from the owner's own machine through OpenVibe.Bot and OpenVibe Link (see below) | implemented (step 7) |
 
 **Link sources** (plan T18 step 7, contracts 0.167.0, [server/carriers/node.js](server/carriers/node.js)): `{ kind: 'node', node_id: 'dev_…', probe: { target, timeout_s } }`. The check runs from the owner's own machine:
@@ -161,6 +161,13 @@ This release carries the pull rungs and event sources:
 - **tcp targets**: the document is `{ open, status: 'up' | 'down', ms }`.
 - **Owners**: an agent-owned watch is never probed (`node_person_only`).
 - **The form**: its "Something on your network goes down" template makes one: a machine id, a host:port, and the condition `status` eq `down`.
+
+**Run sources** (plan T18 step 6, [server/carriers/run.js](server/carriers/run.js)): `{ kind: 'run', runtime: 'browser', url?, steps, workload? }`, the last rung, for a page no cheaper one can read.
+- **Off by default**: without `WATCH_RUN_CARRIER=1` and Watch's client secret a run source answers `watch.carrier_unavailable` and nothing is sent. A `code` or `desktop` runtime is never checked.
+- **Who pays**: the owner must be a person and the watch must name a project (`watch.project_required`, `run_person_only`, nothing sent). Watch submits as itself (`run.job.submit`) with the owner in `X-OV-Subject` and the project in `X-OV-Project`; Run checks the owner may use the project and bills it.
+- **Bounded**: the job is `{ class: 'browser', args: { url, steps } }`, egress `public`, its limits and `ttl_ms` both `WATCH_RUN_CARRIER_TIMEOUT_MS` (default 120 s, 5 s to 10 min), so Run ends it even if Watch is gone. The idempotency key is the watch and the check's start.
+- **Waiting**: Watch reads the job (`run.job.read`) every `WATCH_RUN_CARRIER_POLL_MS` (2 s) until it ends. Before every read and before the result is used it reads the watch again: paused, deleted, moved to another project or owner, the job is cancelled (`run.job.cancel`) and nothing is stated (`watch_changed`). At the timeout the job is cancelled and the check is `timeout`.
+- **Outcome**: succeeded is the value (a string result is the body, anything else a JSON document); failed and cancelled are `http_error` and expired is `timeout`, each with Run's own code; a read that fails is `http_error`, never a value.
 
 A kind whose carrier does not exist yet is **accepted by the registry but never fetched**: the
 check is recorded `skipped` with `watch.carrier_unavailable` and the reason names the step. That is
