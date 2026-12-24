@@ -23,12 +23,15 @@ const runSleep = async (ms) => { clock += ms; if (onSleep) await onSleep(); };
 const calls = [];
 let reads = [];          // what each read answers, in order (an Error is thrown); the last one repeats
 let submitGate = null;   // a promise the submit waits for (two checks at once)
+let submitFails = [];    // what the next submits throw, in order (the job is still made, as when Run's reply is lost)
 const JOB = 'job_01JAB2C3D4E5F6G7H8J9K0MN01';
 const job = (state, over = {}) => ({ id: JOB, project_id: P, state, result: null, error: null, ...over });
 const runChecks = {
     async submit(req) {
         calls.push(['submit', req]);
         if (submitGate) await submitGate;
+        const fail = submitFails.shift();
+        if (fail) throw fail;
         return { id: JOB, state: 'queued', created: true, job: job('queued') };
     },
     async read(req) {
@@ -157,6 +160,61 @@ t('two checks at once send one job', async () => {
     assert.deepStrictEqual(second, { busy: true });
     assert.strictEqual((await first).run.state, 'changed');
     assert.strictEqual(kinds().filter((k) => k === 'submit').length, 1);
+});
+
+t('a submit whose reply is lost is asked again with the same key: one job, read to its end, never left running', async () => {
+    const w = await create();
+    calls.length = 0;
+    // Run made the job, but its answer timed out on the way back (the SDK's deadline), then Run answers the same job.
+    submitFails = [Object.assign(new Error('the request timed out'), { code: 'sdk.timeout' })];
+    reads = [job('succeeded', { result: { price: 3 } })];
+    const out = await check(w.id);
+    const submits = calls.filter((c) => c[0] === 'submit');
+    assert.strictEqual(submits.length, 2, 'asked again once');
+    assert.strictEqual(submits[1][1].idempotencyKey, submits[0][1].idempotencyKey, 'with the same key, so Run answers the first job');
+    assert.deepStrictEqual(submits[1][1].job, submits[0][1].job, 'and the identical body');
+    assert.deepStrictEqual([out.run.state, out.value], ['condition_met', 3]);
+    // A refusal is an answer, not a lost reply: it is never sent again.
+    calls.length = 0;
+    submitFails = [Object.assign(new Error('over the project tier'), { status: 422, code: 'run.limits.exceeded' })];
+    const refused = await check(w.id);
+    assert.deepStrictEqual([refused.run.state, refused.run.error_code], ['http_error', 'run.limits.exceeded']);
+    assert.deepStrictEqual(kinds(), ['submit']);
+    // Lost twice: the check fails and says so; nothing was stated.
+    calls.length = 0;
+    const lost = () => Object.assign(new Error('Run answered 502'), { status: 502, code: 'sdk.http_502' });
+    submitFails = [lost(), lost()];
+    const twice = await check(w.id);
+    assert.strictEqual(twice.run.state, 'http_error');
+    assert.deepStrictEqual(kinds(), ['submit', 'submit']);
+    submitFails = [];
+});
+
+t('a watch that cannot be read again while Run works: the job is cancelled, nothing is stated', async () => {
+    const w = await create();
+    calls.length = 0;
+    reads = [job('succeeded', { result: { price: 1 } })];
+    const get = svc.registry.get;
+    onSleep = async () => { svc.registry.get = async () => { throw new Error('the database is gone'); }; };
+    let out;
+    try { out = await check(w.id); } finally { svc.registry.get = get; onSleep = null; }
+    assert.strictEqual(out.run.state, 'http_error');
+    assert.deepStrictEqual(kinds(), ['submit', 'cancel'], 'cancelled, and the result was never read');
+    assert.strictEqual((await observations(w.id)).length, 0);
+});
+
+t('a source edited while Run works (another URL or steps): the old job is cancelled and its result never stated', async () => {
+    const w = await create();
+    calls.length = 0;
+    reads = [job('succeeded', { result: { price: 1 } })];
+    onSleep = async () => {
+        await svc.db.prepare('UPDATE watches SET source = ? WHERE id = ?').run(JSON.stringify(source({ url: 'https://other.example/', steps: [{ goto: 'https://other.example/' }] })), w.id);
+    };
+    const out = await check(w.id);
+    onSleep = null;
+    assert.strictEqual(out.run.error_code, 'watch_changed');
+    assert.deepStrictEqual(kinds(), ['submit', 'cancel']);
+    assert.strictEqual((await observations(w.id)).length, 0);
 });
 
 t('done', async () => { await svc.stop(); });
