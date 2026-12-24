@@ -408,7 +408,7 @@ answers truthfully.
 #### AI readings
 
 `server/ai-extract.js`, off by default (`WATCH_AI_EXTRACTION`, `.env.example`). With the switch on, a check of an
-`ai` watch asks OpenVibe.AI's `ai.extract` once, for the watch's owner (`on_behalf_of`), with an idempotency key per
+`ai` watch asks OpenVibe.AI's `ai.extract` once, for the watch's owner (`on_behalf_of: { type: 'user', id }`), with an idempotency key per
 check. Each step below is checked before anything is fetched, and each refusal is a recorded `skipped` run:
 
 - its own yes: `extraction.ai.authorized: true` and a prompt in `extraction.ai.prompt` (`watch.ai_not_authorized`,
@@ -422,7 +422,8 @@ check. Each step below is checked before anything is fetched, and each refusal i
   (`max_cost_usd`).
 
 The cost OpenVibe.AI reports is recorded on the run. An answer that is late (cancelled), lost (a 5xx or a timeout)
-or has no cost is counted at its cap. A 429 or a refusal costs nothing. The watch is read again right before the
+or has no cost is counted at its cap. A 429 or a refusal costs nothing. An answer without a `value` (a string,
+number, boolean or null) is `parse_error` `watch.ai_unreadable`: it keeps nothing and fires nothing. The watch is read again right before the
 text is sent and right after the answer: a watch paused, edited, given away or deleted meanwhile keeps no value
 (`watch.changed_during_check`). A failed reading keeps no validators, so the next check reads the page again. The
 site's form does not offer `ai` yet.

@@ -7,6 +7,8 @@
 const assert = require('assert');
 const { boot, site, suite, newUser, newAgent } = require('./helpers');
 const { createAiExtraction } = require('../server/ai-extract');
+const { createAiClient } = require('openvibe-sdk/ai');
+const { validate } = require('openvibe-contracts');
 
 const t = suite('ai-extract');
 let svc;
@@ -71,7 +73,7 @@ t('an allowed reading sends only the selected text, for the owner, once, and rec
     assert.strictEqual(c.workflow, 'ai.extract');
     assert.strictEqual(c.input.text, 'Now 19,99 EUR', 'only what the selector picked');
     assert.ok(!JSON.stringify(c.input).includes('Secret menu') && !JSON.stringify(c.input).includes(web.origin), 'no other page text, no URL');
-    assert.strictEqual(c.o.onBehalfOf, person.sub);
+    assert.deepStrictEqual(c.o.onBehalfOf, { type: 'user', id: person.sub }, 'the owner as a SubjectRef');
     assert.strictEqual(c.input.max_cost_usd, 0.005, 'capped by the per-check cap');
     assert.match(c.o.idempotencyKey, new RegExp(`^watch\\.${w.id}\\.`));
     assert.strictEqual(Number(out.run.cost_usd), 0.004);
@@ -152,6 +154,43 @@ t('a budget lookup that fails refuses, it never reads as nothing spent', async (
     const x = createAiExtraction({ db, ai, config: { aiExtraction: { enabled: true, maxUsdPerCheck: 1, maxChars: 100, timeoutMs: 1000 }, observations: { snapshotMax: 100 } } });
     const watch = { id: 'wat_x', source: { kind: 'http', url: 'https://example.org' }, extraction: { kind: 'ai', ai: { authorized: true, prompt: 'p' } }, budget: { usd_per_month: 1 } };
     await assert.rejects(() => x.gate(watch, person.sub, Date.now()), /db down/);
+});
+
+t('an answer without a value is unreadable: nothing is kept and nothing fires', async () => {
+    const w = await create({ budget: { usd_per_month: 1 } });
+    next = () => ({ run: { id: 'run_v', status: 'succeeded', output: { data: { value: 19.99 } }, usage: { cost_usd: 0.001, tokens_in: 1, tokens_out: 1, attempts: 1 } } });
+    assert.strictEqual((await check(w.id)).run.state, 'condition_met');
+    const answers = [{ text: 'I could not tell' }, { data: {} }, { data: { value: { price: 18 } } }, { data: [18] }];
+    let page = 0;
+    for (const output of answers) {
+        web.routes['/page'] = () => ({ headers: { 'content-type': 'text/html' }, body: PAGE.replace('19,99', `1${page},00`) });
+        page += 1;
+        next = () => ({ run: { id: `run_u${page}`, status: 'succeeded', output, usage: { cost_usd: 0.001, tokens_in: 1, tokens_out: 1, attempts: 1 } } });
+        const out = await check(w.id);
+        assert.strictEqual(out.run.state, 'parse_error', JSON.stringify(output));
+        assert.strictEqual(out.run.error_code, 'watch.ai_unreadable');
+        assert.strictEqual(Number(out.run.triggers), 0, 'no trigger for a value nobody read');
+        assert.strictEqual(Number(out.run.cost_usd), 0.001, 'what it cost still counts');
+    }
+    assert.deepStrictEqual((await obs(w.id)).map((o) => o.value), [19.99], 'only the reading with a value was kept');
+    web.routes['/page'] = () => ({ headers: { 'content-type': 'text/html' }, body: PAGE });
+});
+
+t('the owner reaches OpenVibe.AI as a SubjectRef, the shape its runs API accepts', async () => {
+    // The SDK's real AI client over a stand-in transport: what would go on the wire to POST /api/v1/runs.
+    const sent = [];
+    const client = { json: async (o) => { sent.push(o); return { run: { id: 'run_w', status: 'succeeded', output: { data: { value: 1 } }, usage: { cost_usd: 0.001 } } }; } };
+    const db = { prepare: () => ({ get: async () => ({ spent: 0 }) }) };
+    const x = createAiExtraction({ db, ai: createAiClient(client), config: { aiExtraction: { enabled: true, maxUsdPerCheck: 0.01, maxChars: 100, timeoutMs: 1000 }, observations: { snapshotMax: 100 } } });
+    const watch = { id: 'wat_x', source: { kind: 'http', url: 'https://example.org' }, extraction: { kind: 'ai', selector: '.price', ai: { authorized: true, prompt: 'the price' } }, budget: { usd_per_month: 1 } };
+    const gate = await x.gate(watch, person.sub, Date.now());
+    const r = await x.read({ watch, owner: person.sub, out: { body: PAGE, content_type: 'text/html' }, capUsd: gate.capUsd, key: 'watch.wat_x.1.ai', recheck: async () => true });
+    assert.strictEqual(r.value, 1);
+    assert.strictEqual(sent.length, 1);
+    const body = sent[0].json;
+    assert.strictEqual(sent[0].path, '/api/v1/runs');
+    assert.ok(validate('identity.subject-ref@1', body.on_behalf_of).valid, `on_behalf_of ${JSON.stringify(body.on_behalf_of)} is a SubjectRef`);
+    assert.deepStrictEqual(body.on_behalf_of, { type: 'user', id: person.sub });
 });
 
 t('stop', async () => {

@@ -77,7 +77,7 @@ function createAiExtraction({ db, ai = null, config, log = console }) {
         try {
             ({ run } = await ai.runs.create('ai.extract', {
                 text, schema: SCHEMA, instructions: watch.extraction.ai.prompt.trim().slice(0, 2000), max_cost_usd: capUsd,
-            }, { onBehalfOf: owner, idempotencyKey: key, wait: cfg.timeoutMs, timeoutMs: cfg.timeoutMs + 2000, deadlineMs: cfg.timeoutMs + 2000 }));
+            }, { onBehalfOf: { type: 'user', id: owner }, idempotencyKey: key, wait: cfg.timeoutMs, timeoutMs: cfg.timeoutMs + 2000, deadlineMs: cfg.timeoutMs + 2000 }));
         } catch (err) {
             const status = err && Number(err.status);
             if (status === 429) return fail('rate_limited', 'watch.ai_rate_limited', 'OpenVibe.AI asked to wait. Nothing was charged.', 0);
@@ -97,8 +97,12 @@ function createAiExtraction({ db, ai = null, config, log = console }) {
         if (run.status !== 'succeeded' && run.status !== 'cached') {
             return fail('parse_error', 'watch.ai_failed', `The AI reading failed (${String((run.error && run.error.code) || run.status).slice(0, 80)}).`, costUsd);
         }
+        // An answer without a value of the asked shape is unreadable, never a null: a null would be kept as a change.
         const data = run.output && run.output.data;
-        const value = data && typeof data === 'object' && data.value !== undefined ? data.value : null;
+        const value = data && typeof data === 'object' && !Array.isArray(data) && Object.prototype.hasOwnProperty.call(data, 'value') ? data.value : undefined;
+        if (!(value === null || ['string', 'number', 'boolean'].includes(typeof value))) {
+            return fail('parse_error', 'watch.ai_unreadable', 'The AI reading answered without a value; nothing was kept.', costUsd);
+        }
         // Asked again after the answer: a watch that changed meanwhile keeps no value it no longer asked for.
         if (!(await recheck())) return fail('skipped', 'watch.changed_during_check', 'The watch changed while AI read it; the reading was not kept.', costUsd);
         return { value, snapshot: text.slice(0, config.observations.snapshotMax), costUsd };
