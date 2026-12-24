@@ -176,6 +176,16 @@ function load(env = process.env) {
             },
         },
 
+        // The `ai` extraction (server/ai-extract.js): one bounded reading by OpenVibe.AI per check, for the owner. Off
+        // unless WATCH_AI_EXTRACTION=1; each watch also needs its own authorized flag and monthly budget.
+        aiExtraction: {
+            enabled: env.WATCH_AI_EXTRACTION === '1',
+            url: strip(env.WATCH_AI_URL || 'http://127.0.0.1:4700'),
+            maxUsdPerCheck: Math.max(0.0001, Number(env.WATCH_AI_MAX_USD_PER_CHECK) || 0.02),
+            maxChars: Math.min(200000, Math.max(200, int(env.WATCH_AI_MAX_CHARS, 8000))),
+            timeoutMs: Math.max(1000, int(env.WATCH_AI_TIMEOUT_MS, 20000)),
+        },
+
         // Provider-rate evidence (server/provider-rates.js, plan P6): the official price documents of DeepInfra and
         // Featherless AI, fetched only when the flag is on and a person has enabled the source. Off by default; the
         // module is not created when off. 8 MiB covers Featherless' ~3.2 MB model list; a fetch every 6 hours is

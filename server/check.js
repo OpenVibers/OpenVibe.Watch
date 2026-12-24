@@ -37,7 +37,7 @@ const FAILURE_STATES = new Set(['http_error', 'timeout', 'parse_error', 'rate_li
 const PERSON_OWNER = /^(usr|agt)_[0-9A-HJKMNP-TV-Z]{26}$/;
 const USER_OWNER = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 
-function createCheck({ db, registry, config, carriers, extract, condition, observations, outbox, actions = null, billing = null, now = () => Date.now(), log = console, ids = contractIds }) {
+function createCheck({ db, registry, config, carriers, extract, condition, observations, outbox, actions = null, billing = null, aiExtraction = null, now = () => Date.now(), log = console, ids = contractIds }) {
     const inflight = new Set();
 
     const st = {
@@ -227,6 +227,15 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
         return { ...out, met: !quiet };
     }
 
+    /** The watch as it is now is the one this check began with: same owner, status, source, reading and budget. */
+    function sameWatch(before, row, quiet) {
+        if (!row || row.owner_sub !== before.owner_sub || row.status !== before.status) return false;
+        if (row.status !== 'active' && !(quiet && row.status === 'paused')) return false;
+        const a = registry.fromRow(before);
+        const b = registry.fromRow(row);
+        return ['source', 'extraction', 'budget', 'project_id'].every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null));
+    }
+
     // ── One check ────────────────────────────────────────────────────────────────────────────
 
     async function runOnce(row, trigger, input = null, { quiet = false } = {}) {
@@ -255,10 +264,17 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
             return await runScheduled({ row, watch, trigger, startedAt, quiet });
         }
 
-        // An extraction this release cannot run (an AI reading is an action, step 10): never fetch.
+        // An AI reading (server/ai-extract.js): off, unauthorized, out of scope or out of budget is recorded and
+        // nothing is fetched. Allowed, it carries the cap of this one reading.
+        let aiGate = null;
         if (watch.extraction && watch.extraction.kind === 'ai') {
-            const out = await skip('skipped', 'watch.extraction_unavailable', 'ai extraction is an AI action, not a check (plan T18 step 10). Nothing was fetched.');
-            return { unavailable: { code: 'watch.extraction_unavailable' }, ...out };
+            const gate = aiExtraction ? await aiExtraction.gate(watch, row.owner_sub, startedAt)
+                : { refused: { state: 'skipped', code: 'watch.extraction_unavailable', detail: 'ai extraction is an AI action, not a check (plan T18 step 10). Nothing was fetched.' } };
+            if (gate.refused) {
+                const out = await skip(gate.refused.state, gate.refused.code, gate.refused.detail);
+                return gate.refused.state === 'skipped' ? { unavailable: { code: gate.refused.code, detail: gate.refused.detail }, ...out } : out;
+            }
+            aiGate = gate;
         }
 
         const choice = carriers.choose(watch, { input });
@@ -312,7 +328,34 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
         let snapshot = null;
         // A pattern that hit its deadline stated no match; the reason is recorded on the run.
         let patternError = null;
-        if (stated) {
+        let aiCost = 0;
+        if (stated && aiGate) {
+            let read;
+            try {
+                read = await aiExtraction.read({
+                    watch, owner: row.owner_sub, out, capUsd: aiGate.capUsd, key: `watch.${watch.id}.${startedAt}.ai`,
+                    recheck: async () => sameWatch(row, await registry.get(watch.id), quiet),
+                });
+            } catch (err) {
+                read = { fail: { state: 'parse_error', code: err instanceof ExtractError ? 'unreadable' : 'internal', detail: err instanceof ExtractError ? err.message : 'the AI reading failed unexpectedly' }, costUsd: 0 };
+                if (!(err instanceof ExtractError)) log.error(`[check] ${watch.id}: ai reading crashed: ${err.stack || err}`);
+            }
+            if (read.fail) {
+                // No value was stated: the body's validators are not kept, so the next check reads it again.
+                const run = {
+                    ...baseRun(watch, trigger, carrier, startedAt),
+                    state: read.fail.state, error_code: read.fail.code, detail: String(read.fail.detail).slice(0, 500),
+                    http_status: out.http_status ?? null, bytes: out.bytes ?? null, raw_body_hash: out.raw_body_hash ?? null,
+                    cost_usd: read.costUsd, finished_at: now(),
+                };
+                const failures = failuresBefore + 1;
+                const events = quiet ? [] : await eventsFor({ watch, owner: row.owner_sub, run, failures });
+                return await settle({ watch, run, failures, events });
+            }
+            value = read.value;
+            snapshot = read.snapshot;
+            aiCost = read.costUsd;
+        } else if (stated) {
             try {
                 const extracted = extract(watch.extraction, {
                     body: out.body === undefined ? null : out.body,
@@ -385,7 +428,7 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
             ...baseRun(watch, trigger, carrier, startedAt),
             state: met ? 'condition_met' : (stated ? (verdict.changed ? 'changed' : 'ok') : out.state),
             http_status: out.http_status ?? null, bytes: out.bytes ?? null, raw_body_hash: out.raw_body_hash ?? null,
-            observations: stated ? 1 : 0, triggers: met ? 1 : 0, finished_at: finishedAt,
+            observations: stated ? 1 : 0, triggers: met ? 1 : 0, finished_at: finishedAt, cost_usd: aiCost,
             detail: patternError ? String(patternError).slice(0, 500) : null,
         };
 
