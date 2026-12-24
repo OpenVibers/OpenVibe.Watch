@@ -11,7 +11,7 @@
 sources (OpenVibe events and signed webhooks), Link probes from the owner's own machine, the actions (a notification,
 an event, a webhook, an Actor task or agent run, a Run job, a Codes task) and the public site (sign-in, seven starting
 points, forms) exist. The Run rung (browser polling through OpenVibe.Run) is built but off (`WATCH_RUN_CARRIER`); code
-polling through Run and the `ai` extraction do not exist yet.  
+polling through Run does not exist yet; the `ai` extraction exists behind an off switch ([AI readings](#ai-readings)).  
 **Domain:** `openvibe.watch` (a public, server-rendered site at [Public site](#public-site); the API
 is loopback-only). Install steps: [Public host](#public-host).  
 **Plan:** OpenVibe End-to-End Realignment & Implementation Plan, revision 3 — T18 (Watch complete),
@@ -109,7 +109,7 @@ fires.
 The cadence is a select (15 minutes, 1 hour, 6 hours, 1 day); 15 minutes is the shortest a person may
 choose here (the contract's floor is 30 seconds, for a service). A validation error re-renders the
 form with the person's own input and the registry's own message next to the field it names. The
-kind whose carrier does not exist yet (`run`) and the `ai` extraction are **not offered** — and a watch of such a kind
+kind whose carrier does not exist yet (`run`) and the `ai` extraction (an API-only switch, [AI readings](#ai-readings)) are **not offered** — and a watch of such a kind
 created through the API still answers `watch.carrier_unavailable` when checked from the site, fetching nothing. An
 event watch is checked when its event arrives and a webhook watch when a signed delivery reaches its `/hooks/` address,
 so Check now answers `watch.event_awaited` or `watch.webhook_awaited`, fetching nothing.
@@ -407,10 +407,33 @@ watch on every terminal path.
 | `css` | the same, with the small selector subset: `tag`, `.class`, `#id`, `[attr]`, `[attr=value]`, descendants and `>` |
 | `json` / `jsonpath` | the parsed body, or a carrier's mapped `{ items, latest, count }`; `value_path` picks a part (`latest.price`, `items.0.title`), `fields` several at once |
 | `regex` | the first match of `selector` (its first group when it has one), e.g. `(\d+\.\d+) EUR` |
-| `ai` | **not a check**: an AI reading is an action (step 10). The watch is accepted, the check is recorded `skipped` with `watch.extraction_unavailable`, and nothing is fetched |
+| `ai` | off unless `WATCH_AI_EXTRACTION=1` (see [AI readings](#ai-readings)); while off the watch is accepted, the check is recorded `skipped` with `watch.extraction_unavailable`, and nothing is fetched |
 
 A path that matches nothing and a pattern that does not match extract `null` — which `absent` then
 answers truthfully.
+
+#### AI readings
+
+`server/ai-extract.js`, off by default (`WATCH_AI_EXTRACTION`, `.env.example`). With the switch on, a check of an
+`ai` watch asks OpenVibe.AI's `ai.extract` once, for the watch's owner (`on_behalf_of: { type: 'user', id }`), with an idempotency key per
+check. Each step below is checked before anything is fetched, and each refusal is a recorded `skipped` run:
+
+- its own yes: `extraction.ai.authorized: true` and a prompt in `extraction.ai.prompt` (`watch.ai_not_authorized`,
+  `watch.ai_prompt_missing`). A watch made before this has neither, so it stays refused;
+- its scope: a person's own watch of a public `http`, `feed` or `api` source with no credential, no own headers and
+  no project (`watch.ai_ineligible`). Only the text `extraction.selector` picks (or the carrier's mapped record, or
+  the page's text), capped at `WATCH_AI_MAX_CHARS`, and the prompt are sent; the URL and the watch's name are not;
+- its budget: `budget.usd_per_month` above 0 (`watch.ai_budget_required`). What this watch's runs cost since the
+  1st of the month (UTC) comes from `check_runs.cost_usd`; when it is spent the run is `budget_exceeded`
+  (`watch.ai_budget_spent`). One reading may cost at most what is left, and at most `WATCH_AI_MAX_USD_PER_CHECK`
+  (`max_cost_usd`).
+
+The cost OpenVibe.AI reports is recorded on the run. An answer that is late (cancelled), lost (a 5xx or a timeout)
+or has no cost is counted at its cap. A 429 or a refusal costs nothing. An answer without a `value` (a string,
+number, boolean or null) is `parse_error` `watch.ai_unreadable`: it keeps nothing and fires nothing. The watch is read again right before the
+text is sent and right after the answer: a watch paused, edited, given away or deleted meanwhile keeps no value
+(`watch.changed_during_check`). A failed reading keeps no validators, so the next check reads the page again. The
+site's form does not offer `ai` yet.
 
 ### Conditions (`watch.watch@1` `$defs/condition`)
 
@@ -602,6 +625,7 @@ Called elsewhere, as the service principal `watch` (client credentials from Open
 | Service | Grant | Why |
 |---|---|---|
 | OpenVibe.Events | `events.event.publish` (audience `openvibe.events`) | the outbox relays `watch.observation.recorded`, `watch.watch.triggered`, `watch.check.failed` and the lifecycle events |
+| OpenVibe.AI | `ai.run.create` (audience `openvibe.ai`) | only with `WATCH_AI_EXTRACTION=1`: one `ai.extract` run per allowed AI reading, `on_behalf_of` the owner, at `WATCH_AI_URL` (`http://127.0.0.1:4700`) |
 | OpenVibe.Run | `run.*` (plan T18 step 6) | not yet: a `run` source answers `watch.carrier_unavailable` today, and `WATCH_RUN_URL` (`http://127.0.0.1:4920`) is where it will call |
 
 ## Acceptance (tests)
@@ -673,7 +697,7 @@ POSTs have their own per-address limit zones (nginx refuses `limit_req` inside `
 `sudo ovhost deploy watch`.
 
 <!-- versions:start -->
-- openvibe-contracts: v0.493.0
-- openvibe-sdk: v0.242.0
+- openvibe-contracts: v0.494.0
+- openvibe-sdk: v0.243.0
 - openvibe-shared: v4.500.0
 <!-- versions:end -->

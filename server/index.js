@@ -25,6 +25,8 @@ const { createCarriers } = require('./carriers');
 const { extract } = require('./extract');
 const condition = require('./condition');   // { evaluate, hasChanged, holds, … }
 const { createCheck } = require('./check');
+const { createAiExtraction } = require('./ai-extract');
+const { createAiClient } = require('openvibe-sdk/ai');
 const { createWatchBilling } = require('./billing');
 const { createScheduler } = require('./scheduler');
 const { createEventSources } = require('./event-sources');
@@ -47,7 +49,7 @@ const { createApp } = require('./app');
 const accountDataLib = require('./account-data');
 const { createNetworkSender, startSubscriptions } = require('openvibe-sdk/account-data');
 
-async function start({ config, env = process.env, db: givenDb = null, now = () => Date.now(), fetchImpl = globalThis.fetch, lookupImpl, log = console, listen = true, limitsNow = null, accountSend: givenSend = null, notifications: givenNotifications = null, post: givenPost = null, actor: givenActor = null, run: givenRun = null, codes: givenCodes = null, projects: givenProjects = null, machines: givenMachines = null, runChecks: givenRunChecks = null, runSleep = null, projectSecrets: givenProjectSecrets = null, providerRateProviders = null } = {}) {
+async function start({ config, env = process.env, db: givenDb = null, now = () => Date.now(), fetchImpl = globalThis.fetch, lookupImpl, log = console, listen = true, limitsNow = null, accountSend: givenSend = null, notifications: givenNotifications = null, post: givenPost = null, actor: givenActor = null, run: givenRun = null, codes: givenCodes = null, projects: givenProjects = null, machines: givenMachines = null, runChecks: givenRunChecks = null, runSleep = null, projectSecrets: givenProjectSecrets = null, providerRateProviders = null, ai: givenAi = null } = {}) {
     config = config || load();
     // PostgreSQL (ADR-035): opened and migrated here unless the caller (a test) hands in a migrated handle.
     const db = givenDb || await openDb(config, { log });
@@ -70,7 +72,7 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
     const client = tokenProvider
         ? createClient({
             tokenProvider,
-            baseUrls: { network: config.networkInternalUrl, actor: config.actions.actorUrl, run: config.actions.runUrl, codes: config.actions.codesUrl, bot: config.actions.botUrl }, fetch: fetchImpl,
+            baseUrls: { network: config.networkInternalUrl, actor: config.actions.actorUrl, run: config.actions.runUrl, codes: config.actions.codesUrl, bot: config.actions.botUrl, ai: config.aiExtraction.url }, fetch: fetchImpl,
         })
         : null;
     // A watch that names a project: Network says whether its owner is an admin or owner of it, when it is saved (Run checks
@@ -103,7 +105,10 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
     // Usage readings (plan T5 step 14): a completed check queues one check-operation reading for Billing in its own
     // commit; off unless WATCH_BILLING_INTERVAL_MS is set (server/billing.js).
     const billing = createWatchBilling({ db, config: config.billing, networkUrl: config.networkInternalUrl, clock: { now }, fetchImpl, log });
-    const check = createCheck({ db, registry, config, carriers, extract, condition, observations, outbox, actions, billing, now, log });
+    // The `ai` extraction (server/ai-extract.js): off unless WATCH_AI_EXTRACTION=1; the AI client is made only when on.
+    const aiClient = config.aiExtraction.enabled ? (givenAi || (client ? createAiClient(client, { baseUrl: config.aiExtraction.url }) : null)) : null;
+    const aiExtraction = createAiExtraction({ db, ai: aiClient, config, log });
+    const check = createCheck({ db, registry, config, carriers, extract, condition, observations, outbox, actions, billing, aiExtraction, now, log });
     const scheduler = createScheduler({ db, check, config, now, log });
     // Provider-rate evidence (plan P6): created only behind WATCH_PROVIDER_RATES; the rows are seeded disabled and a
     // person enables a source after reading its terms. The flag alone never fetches anything.
