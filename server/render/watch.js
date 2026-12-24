@@ -181,6 +181,15 @@ function durationWords(ms) {
 const CONDITIONAL_KINDS = new Set(['http', 'feed', 'api']);
 
 /**
+ * Whether the site's latest answer was a good one: a check that succeeded stamps last_success_at and the endpoint's
+ * last_fetch_at with the same instant. A HEAD source keeps no body hash, so this is how its good answer is known.
+ */
+function goodLastAnswer(health, endpoint) {
+    if (!health.last_success_at || !endpoint || !endpoint.last_fetch_at) return false;
+    return Date.parse(health.last_success_at) === Date.parse(endpoint.last_fetch_at);
+}
+
+/**
  * How a watch checks, for its owner only: the validator Watch holds for the source and the wait before the next
  * check, from the recorded state (never recomputed). `endpoint` is check.endpointOf()'s answer, `undefined` when
  * that lookup failed (said as such, never as "none"). → [[term, html], …]; empty for a watch that does not poll.
@@ -193,10 +202,12 @@ function checkingFacts(view, endpoint, now = Date.now()) {
         let words;
         if (view.source.conditional === false) words = 'Off for this watch: every check reads the whole answer.';
         else if (endpoint === undefined) words = 'Could not be read just now. Reload to try again.';
-        else if (!endpoint || !endpoint.read) words = 'Not known yet: the first good answer shows whether the site gives an ETag or Last-Modified.';
-        else if (endpoint.etag || endpoint.last_modified) {
+        else if (endpoint && (endpoint.etag || endpoint.last_modified)) {
+            // A held validator is what the next check sends, whether or not a body was hashed (a HEAD source never has one).
             const which = endpoint.etag && endpoint.last_modified ? 'its ETag and Last-Modified' : (endpoint.etag ? 'its ETag' : 'its Last-Modified date');
             words = `Yes, with ${which}: the next check asks “changed?” first, and “not modified” costs no body.`;
+        } else if (!endpoint || !(endpoint.read || goodLastAnswer(h, endpoint))) {
+            words = 'Not known yet: the first good answer shows whether the site gives an ETag or Last-Modified.';
         } else words = 'No: the site gave no ETag or Last-Modified, so each check reads the whole answer.';
         facts.push(['Asks first', html`${words}${endpoint && endpoint.last_fetch_at
             ? html`<br><span class="muted small">The site last answered${endpoint.last_status != null ? ` HTTP ${endpoint.last_status}` : ''} at ${time(endpoint.last_fetch_at)}.</span>` : ''}`]);
@@ -204,11 +215,23 @@ function checkingFacts(view, endpoint, now = Date.now()) {
     if (view.status !== 'active') return facts;
     const notBefore = h.not_before ? Date.parse(h.not_before) : 0;
     const failures = Number(h.consecutive_failures) || 0;
+    const every = view.cadence.every_sec * 1000;
     if (notBefore > now) {
-        facts.push(['Waiting', html`The site asked Watch to wait (<code>Retry-After</code>): no check before ${time(h.not_before)}.`]);
+        // A 429 waits ten minutes when the site names no time (carriers/http.js); a 503 waits only on its Retry-After.
+        facts.push(['Waiting', h.last_state === 'rate_limited'
+            ? html`The site answered HTTP 429 (too many requests): no check before ${time(h.not_before)}.`
+            : html`The site asked Watch to wait (<code>Retry-After</code>): no check before ${time(h.not_before)}.`]);
     } else if (failures > 0 && h.last_check_at && h.next_due_at) {
+        // health.next_due_at is the later of the armed check and the site's wait: when it is the site's wait, that wait
+        // has passed and the check is due now, so there is no backoff to explain.
+        if (notBefore && Date.parse(h.next_due_at) === notBefore) return facts;
+        // Any change of an active watch re-arms it on its cadence from that moment (registry.update): the wait after it
+        // is not the backoff the failed checks set.
+        if (view.updated_at && Date.parse(view.updated_at) > Date.parse(h.last_check_at)) {
+            facts.push(['Backoff', html`Not now: the watch was changed after its last check, so the next check keeps ${everyWords(view.cadence.every_sec)}. If it fails too, the wait grows again; five failures in a row pause the watch.`]);
+            return facts;
+        }
         const gap = Date.parse(h.next_due_at) - Date.parse(h.last_check_at);
-        const every = view.cadence.every_sec * 1000;
         facts.push(['Backoff', gap > every
             ? html`The next check waits ${durationWords(gap)}, not ${durationWords(every)}, because the last ones failed. One good answer goes back to ${everyWords(view.cadence.every_sec)}; five failures in a row pause the watch.`
             : html`Not yet: the next check keeps ${everyWords(view.cadence.every_sec)}. Another failure doubles the wait; five in a row pause the watch.`]);
