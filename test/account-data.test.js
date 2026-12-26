@@ -80,6 +80,10 @@ t('the deletion removes the person\'s watches with their checks and observations
     // A webhook secret hanging under the person's watch goes with it (server/webhook-sources.js).
     const mineId = await svc.db.value('SELECT id FROM watches WHERE owner_sub = $1', [me]);
     await svc.db.prepare('INSERT INTO webhook_secrets (watch_id, secret, created_at) VALUES (?, ?, ?)').run(mineId, 'whk_test', Date.now());
+    // A provider-rate source the person last enabled keeps its row and loses their name (server/provider-rates.js).
+    await svc.db.prepare(`INSERT INTO provider_rate_sources (key, provider, name, url, currency, region, terms_note, robots_note,
+        parser_version, poll_interval_sec, stale_after_sec, created_at, updated_at, updated_by)
+        VALUES (?, 'p', 'P', 'https://p.example/pricing', 'USD', 'global', 't', 'r', '1', 3600, 7200, 1, 1, ?)`).run('acct-data-test', me);
     const r = await deliver(event);
     assert.deepStrictEqual([r.status, r.json.outcome], [200, 'erased'], JSON.stringify(r.json));
     assert.strictEqual(await count('SELECT count(*) FROM watches WHERE owner_sub = $1', [me]), 0);
@@ -88,6 +92,7 @@ t('the deletion removes the person\'s watches with their checks and observations
     assert.strictEqual(await count('SELECT count(*) FROM observations WHERE watch_id NOT IN (SELECT id FROM watches)'), 0, 'no orphaned observations');
     assert.strictEqual(await count('SELECT count(*) FROM webhook_secrets WHERE watch_id NOT IN (SELECT id FROM watches)'), 0, 'no orphaned webhook secret');
     assert.strictEqual(await count('SELECT count(*) FROM watches WHERE owner_sub = $1', [other]), 1, 'someone else\'s watch stays');
+    assert.strictEqual(await count("SELECT count(*) FROM provider_rate_sources WHERE key = 'acct-data-test' AND updated_by IS NULL"), 1, 'the provider-rate source stays without the person\'s name');
     const conf = stub.calls.filter((c) => c.url === '/internal/account-deletions/del_01JZ0000000000000000000DE1/confirmations');
     assert.strictEqual(conf.length, 1);
     assert.deepStrictEqual([conf[0].body.erased.watches, conf[0].body.erased.check_runs, conf[0].body.erased.web_sessions], [1, 1, 1]);
