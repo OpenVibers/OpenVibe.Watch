@@ -9,13 +9,15 @@
  *   web_sessions  their sign-in sessions on openvibe.watch (hashed cookie tokens): deleted, never exported.
  *
  * The watches go in extraErase, not the table map: their rows are found by watch id, so the children go first.
- * updated_by on someone else's watch (a staff edit) becomes NULL. No secret is exported.
+ * updated_by on someone else's watch (a staff edit) becomes NULL, and so does updated_by on a provider-rate source (the
+ * person who last enabled or paused it): the source stays, the name goes. No secret is exported.
  */
 const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
 
 const TABLES = [
     { table: 'web_sessions', subject: 'subject', file: null },
     { table: 'watches', subject: 'updated_by', file: null, erase: { anonymize: {} } },
+    { table: 'provider_rate_sources', subject: 'updated_by', file: null, erase: { anonymize: {} } },
 ];
 
 async function extraExport(db, subject) {
