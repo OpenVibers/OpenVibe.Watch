@@ -49,7 +49,7 @@ const { createApp } = require('./app');
 const accountDataLib = require('./account-data');
 const { createNetworkSender, startSubscriptions } = require('openvibe-sdk/account-data');
 
-async function start({ config, env = process.env, db: givenDb = null, now = () => Date.now(), fetchImpl = globalThis.fetch, lookupImpl, log = console, listen = true, limitsNow = null, accountSend: givenSend = null, notifications: givenNotifications = null, post: givenPost = null, actor: givenActor = null, run: givenRun = null, codes: givenCodes = null, projects: givenProjects = null, machines: givenMachines = null, projectSecrets: givenProjectSecrets = null, providerRateProviders = null, ai: givenAi = null } = {}) {
+async function start({ config, env = process.env, db: givenDb = null, now = () => Date.now(), fetchImpl = globalThis.fetch, lookupImpl, log = console, listen = true, limitsNow = null, accountSend: givenSend = null, notifications: givenNotifications = null, post: givenPost = null, actor: givenActor = null, run: givenRun = null, codes: givenCodes = null, projects: givenProjects = null, machines: givenMachines = null, runChecks: givenRunChecks = null, runSleep = null, projectSecrets: givenProjectSecrets = null, providerRateProviders = null, ai: givenAi = null } = {}) {
     config = config || load();
     // PostgreSQL (ADR-035): opened and migrated here unless the caller (a test) hands in a migrated handle.
     const db = givenDb || await openDb(config, { log });
@@ -92,7 +92,9 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
     const projectSecrets = givenProjectSecrets || (client ? require('./project-secrets').createProjectSecrets(client, { networkUrl: config.networkInternalUrl }) : null);
     // The usage source reads the owner's plan windows from OpenVibe.Codes with Watch's own token (carriers/usage.js).
     const codesForUsage = givenCodes || (client ? createCodesTasks(client, { baseUrl: config.actions.codesUrl }) : null);
-    const carriers = createCarriers({ fetcher: spacedFetcher(fetcher, spacer), config, log, machines, projectSecrets, codes: codesForUsage, now });
+    // A run source is one bounded browser job on OpenVibe.Run (carriers/run.js), only with WATCH_RUN_CARRIER=1.
+    const runForChecks = givenRunChecks || (client ? createRunJobs(client, { baseUrl: config.actions.runUrl }) : null);
+    const carriers = createCarriers({ fetcher: spacedFetcher(fetcher, spacer), config, log, machines, projectSecrets, codes: codesForUsage, runJobs: runForChecks, now, ...(runSleep ? { sleep: runSleep } : {}) });
     const notifications = client ? createNotificationsClient(client) : null;
     const actorTasks = client ? createActorTasks(client, { baseUrl: config.actions.actorUrl, tokenProvider }) : null;
     // Webhook actions leave through the same guard as every fetch (server/net/post.js).

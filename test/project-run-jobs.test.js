@@ -217,12 +217,30 @@ t('server/run-jobs.js asks Network and Run as Watch, for the owner, once', async
     answer = { created: true, job: { id: 'job_X', state: 'queued' } };
     const runLive = createRunJobs(client, { baseUrl: 'http://127.0.0.1:4920' });
     const outJob = await runLive.submit({ subjectId: person.sub, projectId: P, job: { class: 'function', limits: { wall_ms: 1, cpu_ms: 1, mem_bytes: 1 } }, idempotencyKey: 'watch.r.0' });
-    assert.deepStrictEqual(outJob, { id: 'job_X', state: 'queued', created: true });
+    // The Run carrier reads the job's state from the submit's answer, so submit hands Run's job back as it came.
+    assert.deepStrictEqual(outJob, { id: 'job_X', state: 'queued', created: true, job: { id: 'job_X', state: 'queued' } });
     const s = calls[calls.length - 1];
     assert.deepStrictEqual([s.service, s.baseUrl, s.audience, s.method, s.path, s.retries, s.idempotencyKey],
         ['run', 'http://127.0.0.1:4920', 'openvibe.run', 'POST', '/api/v1/jobs', 0, false]);
     assert.deepStrictEqual(s.headers, { 'X-OV-Subject': person.sub, 'X-OV-Project': P });
     assert.deepStrictEqual(s.json, { class: 'function', limits: { wall_ms: 1, cpu_ms: 1, mem_bytes: 1 }, idempotency_key: 'watch.r.0' });
+
+    // read and cancel go to the same Run, as Watch, for the same owner in the same project, once each, and hand back
+    // Run's run.job-read-result@1 as it came.
+    answer = { id: 'job_X', state: 'running', project_id: P };
+    assert.deepStrictEqual(await runLive.read({ subjectId: person.sub, projectId: P, id: 'job_X' }), answer);
+    const r = calls[calls.length - 1];
+    assert.deepStrictEqual([r.service, r.baseUrl, r.audience, r.method, r.path, r.retries, r.idempotencyKey, r.json],
+        ['run', 'http://127.0.0.1:4920', 'openvibe.run', 'GET', '/api/v1/jobs/job_X', 0, false, undefined]);
+    assert.deepStrictEqual(r.headers, { 'X-OV-Subject': person.sub, 'X-OV-Project': P });
+    answer = { id: 'job_X', state: 'cancelled', project_id: P };
+    const n = calls.length;
+    assert.deepStrictEqual(await runLive.cancel({ subjectId: person.sub, projectId: P, id: 'job_X' }), answer);
+    assert.strictEqual(calls.length, n + 1, 'one cancel, no retry');
+    const k = calls[calls.length - 1];
+    assert.deepStrictEqual([k.service, k.baseUrl, k.audience, k.method, k.path, k.retries, k.idempotencyKey],
+        ['run', 'http://127.0.0.1:4920', 'openvibe.run', 'POST', '/api/v1/jobs/job_X/cancel', 0, false]);
+    assert.deepStrictEqual(k.headers, { 'X-OV-Subject': person.sub, 'X-OV-Project': P });
 });
 
 t('done', async () => { await web.close(); await svc.stop(); });

@@ -7,7 +7,9 @@
  *   await projects.check(projectId, subjectId)   → { ok } (an admin or owner of the unarchived project), throws when Network cannot answer
  *
  *   const run = createRunJobs(client, { baseUrl });
- *   await run.submit({ subjectId, projectId, job, idempotencyKey })   → { id, state, created }
+ *   await run.submit({ subjectId, projectId, job, idempotencyKey })   → { id, state, created, job }
+ *   await run.read({ subjectId, projectId, id })     → the run.job-read-result@1 job (run.job.read)
+ *   await run.cancel({ subjectId, projectId, id })   → the job after the cancel (run.job.cancel)
  *
  * check() reads the person's membership from Network (GET /internal/projects/:project/members/:subject, capability
  * network.project.member.read) when a watch is saved with a project. It is a courtesy to the person, who learns at
@@ -46,9 +48,22 @@ function createRunJobs(client, { baseUrl }) {
             retries: 0, idempotencyKey: false,
         });
         const j = (out && out.job) || {};
-        return { id: j.id || null, state: j.state || null, created: !!(out && out.created) };
+        return { id: j.id || null, state: j.state || null, created: !!(out && out.created), job: (out && out.job) || null };
     }
-    return { submit };
+    // The Run carrier (carriers/run.js) reads its job and cancels it as the same owner, in the same project.
+    const scoped = (method, path, subjectId, projectId) => client.json({
+        service: 'run', baseUrl, audience: 'openvibe.run', method, path,
+        headers: { 'X-OV-Subject': subjectId, 'X-OV-Project': projectId }, retries: 0, idempotencyKey: false,
+    });
+    async function read({ subjectId, projectId, id }) {
+        const out = await scoped('GET', `/api/v1/jobs/${encodeURIComponent(id)}`, subjectId, projectId);
+        return out || null;   // run.job-read-result@1 itself
+    }
+    async function cancel({ subjectId, projectId, id }) {
+        const out = await scoped('POST', `/api/v1/jobs/${encodeURIComponent(id)}/cancel`, subjectId, projectId);
+        return out || null;   // run.job-read-result@1 itself
+    }
+    return { submit, read, cancel };
 }
 
 module.exports = { createProjects, createRunJobs, ADMIN_ROLES };
