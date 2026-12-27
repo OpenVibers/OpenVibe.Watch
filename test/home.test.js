@@ -19,7 +19,7 @@ const doc = (o) => ({ visibility: 'public', title: 'x', summary: '', facets: {},
 const RESULTS = {
     'live/channel': [
         doc({ owner: 'live', type: 'channel', id: '1', title: 'quiet (@quiet)', canonical_url: 'https://openvibe.live/@quiet', facets: { live: false, category: 'gaming', followers: 3 } }),
-        doc({ owner: 'live', type: 'channel', id: '2', title: 'goosely (@goosely)', canonical_url: 'https://openvibe.live/@goosely', facets: { live: true, category: 'irl', followers: 20 } }),
+        doc({ owner: 'live', type: 'channel', id: '2', title: 'Goosely (@goosely)', canonical_url: 'https://openvibe.live/@goosely', facets: { live: true, category: 'irl', followers: 20 } }),
         doc({ owner: 'live', type: 'channel', id: '3', title: 'bad', canonical_url: 'javascript:alert(1)' }),
     ],
     'host/plan': [doc({ owner: 'host', type: 'plan', id: 'hpl_01M4Z4ZZ6B8FC1ZEV0KAQ9XFBP', title: 'OVHcloud VPS-1 2026: $7.60 a month', summary: '4 vCPU · 8 GB RAM', canonical_url: 'https://openvibe.host/catalog/plans/hpl_01M4Z4ZZ6B8FC1ZEV0KAQ9XFBP' })],
@@ -37,7 +37,7 @@ t('boot', async () => {
 });
 
 t('the mappers keep only https documents of the right shape', async () => {
-    assert.deepStrictEqual(channelOf(RESULTS['live/channel'][1]), { username: 'goosely', url: 'https://openvibe.live/@goosely', live: true, category: 'irl', followers: 20 });
+    assert.deepStrictEqual(channelOf(RESULTS['live/channel'][1]), { name: 'Goosely', username: 'goosely', url: 'https://openvibe.live/@goosely', live: true, category: 'irl', followers: 20 });
     assert.strictEqual(channelOf(RESULTS['live/channel'][2]), null);
     assert.strictEqual(channelOf(doc({ canonical_url: 'https://openvibe.live/clips/1' })), null);
     assert.strictEqual(planOf(doc({ id: 'nope', canonical_url: 'https://openvibe.host/x' })), null);
@@ -55,9 +55,10 @@ t('channels, live first, each with a "go live" watch filled in for it', async ()
     const live = (/<section class="sc-sec" aria-labelledby="h-live">[\s\S]*?<\/section>/.exec(home.text) || [''])[0];
     const names = [...live.matchAll(/<b><a href="https:\/\/openvibe\.live\/@(\w+)">/g)].map((m) => m[1]);
     assert.deepStrictEqual(names, ['goosely', 'quiet']);
+    assert.match(live, /href="https:\/\/openvibe.live\/@goosely">@Goosely<\/a>/);
     assert.match(live, /<span class="hm-live">Live now<\/span>/);
     assert.match(live, /irl · 20 followers/);
-    assert.match(live, /href="\/watches\/new\?template=event&amp;event=live\.stream\.started&amp;event_filter=goosely&amp;name=%40goosely\+goes\+live"/);
+    assert.match(live, /href="\/watches\/new\?template=event&amp;event=live\.stream\.started&amp;event_filter=goosely&amp;name=%40Goosely\+goes\+live"/);
     assert.ok(!live.includes('javascript:'));
 });
 
