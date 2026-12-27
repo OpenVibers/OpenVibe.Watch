@@ -697,7 +697,7 @@ POSTs have their own per-address limit zones (nginx refuses `limit_req` inside `
 `sudo ovhost deploy watch`.
 
 <!-- versions:start -->
-- openvibe-contracts: v0.511.0
+- openvibe-contracts: v0.513.0
 - openvibe-sdk: v0.260.0
 - openvibe-shared: v4.549.0
 <!-- versions:end -->
