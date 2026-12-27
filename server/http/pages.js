@@ -662,7 +662,7 @@ ${field('The coding task', html`<textarea id="${idOf('codes_brief')}" name="code
         page(req, res, {
             index: true,
             cache: signedIn(req) ? null : cache.htmlHeaders({ maxAge: 300 }),
-            jsonLd: [...homeJsonLd(config), channels.length ? seo.jsonLd.itemList('Channels on OpenVibe.Live you can watch', channels.map((c) => ({ name: `@${c.username}`, url: c.url }))) : null, faqLd],
+            jsonLd: [...homeJsonLd(config), channels.length ? seo.jsonLd.itemList('Channels on OpenVibe.Live you can watch', channels.map((c) => ({ name: `@${c.name || c.username}`, url: c.url }))) : null, faqLd],
             description: DESCRIPTION,
             styles: [showcase.STYLESHEET],
             css: ['css/home.css'],
@@ -676,7 +676,7 @@ ${raw(showcase.features({
             }))}
 ${channels.length ? html`<section class="sc-sec" aria-labelledby="h-live"><div class="hm-head"><h2 id="h-live">Know when a channel goes live</h2><a class="hm-more" href="https://openvibe.live/">OpenVibe.Live</a></div>
 <p class="sc-lede">Channels active on OpenVibe.Live lately. A watch on one wakes on the live.stream.started event the moment it goes live: nothing is polled.</p>
-<ul class="hm-grid">${channels.map((c) => html`<li class="hm-card"><div class="hm-card-body"><b><a href="${c.url}">@${c.username}</a></b><span>${[c.category, c.followers ? `${c.followers} follower${c.followers === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')}</span>${c.live ? raw('<span class="hm-live">Live now</span>') : ''}</div><a class="hm-go" href="${newWatch({ template: 'event', event: 'live.stream.started', event_filter: c.username, name: `@${c.username} goes live` })}">Tell me when they go live</a></li>`)}</ul></section>` : ''}
+<ul class="hm-grid">${channels.map((c) => html`<li class="hm-card"><div class="hm-card-body"><b><a href="${c.url}">@${c.name || c.username}</a></b><span>${[c.category, c.followers ? `${c.followers} follower${c.followers === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')}</span>${c.live ? raw('<span class="hm-live">Live now</span>') : ''}</div><a class="hm-go" href="${newWatch({ template: 'event', event: 'live.stream.started', event_filter: c.username, name: `@${c.name || c.username} goes live` })}">Tell me when they go live</a></li>`)}</ul></section>` : ''}
 <section class="sc-sec" aria-labelledby="h-ready"><h2 id="h-ready">Ready-made watches</h2>
 <p class="sc-lede">Each opens the form already filled in. Check it, change anything, and save.</p>
 ${raw(S.pickBlock({ key: 'ready', label: 'Ready-made watches', panes: readyPanes }))}</section>

@@ -24,7 +24,9 @@ function channelOf(doc) {
     const m = u && /^\/@([A-Za-z0-9_.-]{1,40})$/.exec(u.pathname);
     if (!m) return null;
     const f = (doc && doc.facets) || {};
-    return { username: m[1], url: u.href, live: f.live === true, category: clean(f.category, 30), followers: Number.isFinite(f.followers) ? f.followers : null };
+    const title = clean(doc.title, 500), suffix = ` (@${m[1]})`;
+    const name = title.endsWith(suffix) ? title.slice(0, -suffix.length) : m[1];
+    return { name: name || m[1], username: m[1], url: u.href, live: f.live === true, category: clean(f.category, 30), followers: Number.isFinite(f.followers) ? f.followers : null };
 }
 
 /** A Host plan document → { id, title, url, detail }; its id is the catalog's plan id (hpl_…). */
