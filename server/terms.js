@@ -31,11 +31,14 @@
  *   reports the term's id, its label and its url.
  */
 const net = require('node:net');
+const { LIMITS: TERM_LIMITS } = require('openvibe-shared/ov-terms');
 const { createGuard } = require('./net/guard');
 const { createFetcher, guardedFetch } = require('./net/fetcher');
 
 const REGISTRY_PATH = '/api/v1/terms';
 const DEFAULT_TIMEOUT_MS = 8000;
+// Match the Shared term linker's public registry response budget.
+const MAX_REGISTRY_BYTES = 2 * 1024 * 1024;
 
 // The guard's refusals: the target was never asked (the address is not ours to reach), so it is refused with
 // the reason and never called broken.
@@ -107,7 +110,7 @@ function allowed(url) {
 
 // Validate before naming the run or moving its cursor. A partial/malformed registry is not an empty registry.
 function registryTerms(value) {
-    if (!Array.isArray(value)) return null;
+    if (!Array.isArray(value) || value.length > TERM_LIMITS.terms) return null;
     const terms = [], ids = new Set();
     const text = (s) => typeof s === 'string' && s.trim() && !/[\u0000-\u001f\u007f]/.test(s) && s.trim();
     for (const term of value) {
@@ -140,6 +143,50 @@ async function askWithDeadline(signal, timeoutMs, ask) {
     }
 }
 
+// Native fetch exposes a stream; Watch's already-buffered fetch adapter exposes text().
+// Count decoded UTF-8 bytes before parsing, including when Content-Length is absent.
+async function registryBody(res, signal) {
+    const announced = res.headers?.get?.('content-length');
+    if (announced != null && Number(announced) > MAX_REGISTRY_BYTES) {
+        if (res.body?.cancel) void Promise.resolve(res.body.cancel()).catch(() => {});
+        return null;
+    }
+    let raw;
+    if (res.body?.getReader) {
+        const reader = res.body.getReader();
+        const cancel = () => { void Promise.resolve(reader.cancel()).catch(() => {}); };
+        const chunks = [];
+        let total = 0;
+        signal.addEventListener('abort', cancel, { once: true });
+        try {
+            signal.throwIfAborted();
+            for (;;) {
+                const { done, value } = await reader.read();
+                signal.throwIfAborted();
+                if (done) break;
+                total += value.byteLength;
+                if (total > MAX_REGISTRY_BYTES) { cancel(); return null; }
+                chunks.push(Buffer.from(value));
+            }
+            raw = Buffer.concat(chunks, total).toString('utf8');
+        } finally {
+            signal.removeEventListener('abort', cancel);
+            reader.releaseLock();
+        }
+    } else if (typeof res.text === 'function') {
+        raw = await res.text();
+    } else if (typeof res.json === 'function') {
+        // Some injected test responses provide only a decoded value. Neither native fetch nor
+        // Watch's own adapter uses this path; preserve their fixture contract with the same cap.
+        const value = await res.json();
+        signal.throwIfAborted();
+        raw = JSON.stringify(value);
+    }
+    signal.throwIfAborted();
+    if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > MAX_REGISTRY_BYTES) return null;
+    return JSON.parse(raw);
+}
+
 /**
  * The registry, or null when it cannot be read. The registry is public and versioned; a version that changed
  * since the last read is the caller's business, this only reads it.
@@ -156,7 +203,7 @@ async function readRegistry({ url, fetchImpl = globalThis.fetch, timeoutMs = DEF
         return await askWithDeadline(signal, timeoutMs, async (requestSignal) => {
             const res = await fetchImpl(base.origin + REGISTRY_PATH, { signal: requestSignal, headers: { accept: 'application/json' } });
             if (!res || res.status !== 200) return null;
-            const body = await res.json();
+            const body = await registryBody(res, requestSignal);
             const terms = registryTerms(body?.terms);
             return terms ? { version: body.version ?? null, terms } : null;
         });
