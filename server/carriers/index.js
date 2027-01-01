@@ -51,7 +51,7 @@ function unavailable(kind) {
     };
 }
 
-function createCarriers({ fetcher, config, log = console, machines = null, projectSecrets = null, codes = null, runJobs = null, now = Date.now, sleep }) {
+function createCarriers({ fetcher, config, log = console, machines = null, projectSecrets = null, codes = null, runJobs = null, runSpent = null, now = Date.now, sleep }) {
     const runCarrier = config && config.runCarrier;
     const carriers = {
         http: createHttpCarrier({ fetcher, config, log, projectSecrets }),
@@ -66,7 +66,8 @@ function createCarriers({ fetcher, config, log = console, machines = null, proje
     };
     // The last rung (carriers/run.js): only when it is switched on and Watch can reach Run, never in its place.
     if (runCarrier && runCarrier.enabled && runJobs) {
-        carriers.run = createRunCarrier({ run: runJobs, timeoutMs: runCarrier.timeoutMs, pollMs: runCarrier.pollMs, now, ...(sleep ? { sleep } : {}) });
+        // runSpent counts this watch's Run jobs of the last day (the budget); without it no job is sent.
+        carriers.run = createRunCarrier({ run: runJobs, timeoutMs: runCarrier.timeoutMs, pollMs: runCarrier.pollMs, now, spent: runSpent, ...(sleep ? { sleep } : {}) });
     }
 
     /**

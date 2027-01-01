@@ -42,9 +42,9 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
 
     const st = {
         insertRun: db.prepare(`INSERT INTO check_runs (id, watch_id, trigger, carrier, started_at, finished_at, state, http_status,
-            error_code, detail, bytes, raw_body_hash, cost_usd, observations, triggers)
+            error_code, detail, bytes, raw_body_hash, cost_usd, observations, triggers, run_seconds)
             VALUES (@id, @watch_id, @trigger, @carrier, @started_at, @finished_at, @state, @http_status,
-            @error_code, @detail, @bytes, @raw_body_hash, @cost_usd, @observations, @triggers)`),
+            @error_code, @detail, @bytes, @raw_body_hash, @cost_usd, @observations, @triggers, @run_seconds)`),
         endpoint: db.prepare('SELECT * FROM watch_endpoint_state WHERE watch_id = ? AND url = ?'),
         touchEndpoint: db.prepare(`INSERT INTO watch_endpoint_state (watch_id, url, last_status, last_fetch_at) VALUES (@w, @u, @status, @at)
             ON CONFLICT(watch_id, url) DO UPDATE SET last_status = excluded.last_status, last_fetch_at = excluded.last_fetch_at`),
@@ -84,11 +84,13 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
         return v;
     }
 
-    function baseRun(watch, trigger, carrier, startedAt) {
+    // runSeconds: what the check's Run job used (carriers/run.js), null when no job was sent. It is the Run budget's
+    // count, so every run written after the carrier answered carries it, whatever became of the value.
+    function baseRun(watch, trigger, carrier, startedAt, runSeconds = null) {
         return {
             id: `ckr_${ids.ulid(startedAt)}`, watch_id: watch.id, trigger, carrier,
             started_at: startedAt, finished_at: startedAt, state: null, http_status: null, error_code: null,
-            detail: null, bytes: null, raw_body_hash: null, cost_usd: 0, observations: 0, triggers: 0,
+            detail: null, bytes: null, raw_body_hash: null, cost_usd: 0, observations: 0, triggers: 0, run_seconds: runSeconds,
         };
     }
 
@@ -294,6 +296,7 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
             out = { state: 'http_error', error_code: 'internal', detail: 'the carrier failed unexpectedly' };
         }
         const finishedAt = now();
+        const ran = () => baseRun(watch, trigger, carrier, startedAt, Number.isFinite(out.run_seconds) ? out.run_seconds : null);
 
         // What the site said about this URL. Status and fetch time are always recorded; the
         // validators and the body hash are stored only after a body that was read successfully
@@ -309,7 +312,7 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
         // A failed fetch: the run is the record, and nothing was stated.
         if (FAILURE_STATES.has(out.state)) {
             const run = {
-                ...baseRun(watch, trigger, carrier, startedAt),
+                ...ran(),
                 state: out.state, http_status: out.http_status ?? null, error_code: out.error_code ?? null,
                 detail: out.detail ? String(out.detail).slice(0, 500) : null,
                 bytes: out.bytes ?? null, raw_body_hash: out.raw_body_hash ?? null, finished_at: finishedAt,
@@ -344,7 +347,7 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
             if (read.fail) {
                 // No value was stated: the body's validators are not kept, so the next check reads it again.
                 const run = {
-                    ...baseRun(watch, trigger, carrier, startedAt),
+                    ...ran(),
                     state: read.fail.state, error_code: read.fail.code, detail: String(read.fail.detail).slice(0, 500),
                     http_status: out.http_status ?? null, bytes: out.bytes ?? null, raw_body_hash: out.raw_body_hash ?? null,
                     cost_usd: read.costUsd, finished_at: now(),
@@ -370,7 +373,7 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
             } catch (err) {
                 const unsupported = err instanceof ExtractError && err.code === 'unsupported';
                 const run = {
-                    ...baseRun(watch, trigger, carrier, startedAt),
+                    ...ran(),
                     state: unsupported ? 'skipped' : 'parse_error',
                     error_code: unsupported ? 'watch.extraction_unavailable' : 'unreadable',
                     detail: String(err.message).slice(0, 500),
@@ -385,7 +388,7 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
             const held = await observations.latest(watch.id);
             if (!held) {
                 const run = {
-                    ...baseRun(watch, trigger, carrier, startedAt),
+                    ...ran(),
                     state: out.state, http_status: out.http_status ?? null, error_code: out.error_code ?? null,
                     detail: out.detail ? String(out.detail).slice(0, 500) : null,
                     bytes: out.bytes ?? null, raw_body_hash: out.raw_body_hash ?? null, finished_at: finishedAt,
@@ -426,7 +429,7 @@ function createCheck({ db, registry, config, carriers, extract, condition, obser
         const keepSnapshots = !(watch.retention && watch.retention.keep_snapshots === false);
 
         const run = {
-            ...baseRun(watch, trigger, carrier, startedAt),
+            ...ran(),
             state: met ? 'condition_met' : (stated ? (verdict.changed ? 'changed' : 'ok') : out.state),
             http_status: out.http_status ?? null, bytes: out.bytes ?? null, raw_body_hash: out.raw_body_hash ?? null,
             observations: stated ? 1 : 0, triggers: met ? 1 : 0, finished_at: finishedAt, cost_usd: aiCost,

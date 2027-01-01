@@ -8,6 +8,7 @@
 const assert = require('assert');
 const { boot, suite, newUser, newAgent } = require('./helpers');
 const { createCarriers } = require('../server/carriers');
+const { createRunCarrier } = require('../server/carriers/run');
 
 const t = suite('run-carrier');
 const P = 'prj_01JAB2C3D4E5F6G7H8J9K0MNPQ';
@@ -49,7 +50,7 @@ let svc;
 const source = (over = {}) => ({ kind: 'run', runtime: 'browser', url: 'https://shop.example/widget', steps: [{ goto: 'https://shop.example/widget' }, { read: '.price' }], ...over });
 const create = async (over = {}, owner = PERSON) => (await svc.registry.create({
     name: 'widget price', source: source(), cadence: { every_sec: 900 }, extraction: { kind: 'json', value_path: 'price' },
-    condition: { op: 'lt', value: 10 }, action: [{ kind: 'notification' }], project_id: P, ...over,
+    condition: { op: 'lt', value: 10 }, action: [{ kind: 'notification' }], project_id: P, budget: { checks_per_day: 100 }, ...over,
 }, owner));
 const check = async (id) => await svc.check.run(id, { trigger: 'manual' });
 const observations = async (id) => await svc.db.prepare('SELECT * FROM observations WHERE watch_id = ?').all(id);
@@ -215,6 +216,86 @@ t('a source edited while Run works (another URL or steps): the old job is cancel
     assert.strictEqual(out.run.error_code, 'watch_changed');
     assert.deepStrictEqual(kinds(), ['submit', 'cancel']);
     assert.strictEqual((await observations(w.id)).length, 0);
+});
+
+const ranRows = async (id) => (await svc.db.prepare('SELECT state, error_code, run_seconds FROM check_runs WHERE watch_id = ? ORDER BY rid').all(id))
+    .map((r) => [r.state, r.error_code, r.run_seconds == null ? null : Number(r.run_seconds)]);
+
+t('a watch without a daily Run limit (as every watch made before this) sends nothing', async () => {
+    const w = await create({ budget: {} });
+    calls.length = 0;
+    const out = await check(w.id);
+    assert.deepStrictEqual([out.run.state, out.run.error_code], ['skipped', 'watch.run_budget_required']);
+    assert.match(out.run.detail, /checks_per_day/);
+    assert.strictEqual(calls.length, 0);
+    assert.deepStrictEqual(await ranRows(w.id), [['skipped', 'watch.run_budget_required', null]]);
+});
+
+t("each job's usage.seconds is the check's recorded cost, and the day's limit stops the next job before it is sent", async () => {
+    const w = await create({ budget: { checks_per_day: 2 } });
+    calls.length = 0;
+    reads = [job('succeeded', { result: { price: 20 }, usage: { seconds: 3.25, wall_ms: 3250, cpu_ms: 900, mem_peak_bytes: null } })];
+    assert.strictEqual((await check(w.id)).run.state, 'changed');
+    // A job Run refused made no job: it is not counted.
+    submitFails = [Object.assign(new Error('over the project tier'), { status: 422, code: 'run.limits.exceeded' })];
+    assert.strictEqual((await check(w.id)).run.error_code, 'run.limits.exceeded');
+    reads = [job('failed', { error: { code: 'run.job.step_failed', detail: 'no .price' }, usage: { seconds: 1.5, wall_ms: 1500, cpu_ms: null, mem_peak_bytes: null } })];
+    assert.strictEqual((await check(w.id)).run.error_code, 'run.job.step_failed');
+    calls.length = 0;
+    const out = await check(w.id);
+    assert.deepStrictEqual([out.run.state, out.run.error_code], ['budget_exceeded', 'watch.run_budget_spent']);
+    assert.match(out.run.detail, /2 of 2 jobs in the last 24 hours \(4\.8 s\)\. Nothing was sent\./);
+    assert.strictEqual(calls.length, 0, 'nothing was sent to Run');
+    assert.deepStrictEqual(await ranRows(w.id), [
+        ['changed', null, 3.25], ['http_error', 'run.limits.exceeded', null], ['http_error', 'run.job.step_failed', 1.5],
+        ['budget_exceeded', 'watch.run_budget_spent', null],
+    ]);
+    // A day later the oldest jobs no longer count.
+    clock += 24 * 3600 * 1000 + 1;
+    reads = [job('succeeded', { result: { price: 20 }, usage: { seconds: 2, wall_ms: 2000, cpu_ms: null, mem_peak_bytes: null } })];
+    assert.strictEqual((await check(w.id)).run.state, 'ok');
+});
+
+t("the watch's max_runtime_ms bounds the job; a job whose use Run never said counts as its whole limit", async () => {
+    const w = await create({ budget: { checks_per_day: 5, max_runtime_ms: 2000 } });
+    calls.length = 0;
+    reads = [job('running')];
+    const startedAt = clock;
+    const out = await check(w.id);
+    const [, sent] = calls[0];
+    assert.deepStrictEqual([sent.job.ttl_ms, sent.job.limits.wall_ms, sent.job.limits.cpu_ms], [2000, 2000, 2000]);
+    assert.deepStrictEqual([out.run.state, out.run.error_code], ['timeout', 'run_timeout']);
+    assert.ok(clock - startedAt <= 2000, 'Watch stops waiting at the watch\'s own limit');
+    // Lost twice: the job may exist, so it counts too.
+    const lost = () => Object.assign(new Error('Run answered 502'), { status: 502, code: 'sdk.http_502' });
+    submitFails = [lost(), lost()];
+    await check(w.id);
+    submitFails = [];
+    assert.deepStrictEqual(await ranRows(w.id), [['timeout', 'run_timeout', 2], ['http_error', 'sdk.http_502', 2]]);
+});
+
+t('a budget edited while Run works is a changed watch: the job is cancelled, nothing is stated, the job still counts', async () => {
+    const w = await create({ budget: { checks_per_day: 3 } });
+    calls.length = 0;
+    reads = [job('succeeded', { result: { price: 1 } })];
+    onSleep = async () => { await svc.db.prepare('UPDATE watches SET budget = ? WHERE id = ?').run(JSON.stringify({ checks_per_day: 1 }), w.id); };
+    const out = await check(w.id);
+    onSleep = null;
+    assert.strictEqual(out.run.error_code, 'watch_changed');
+    assert.deepStrictEqual(kinds(), ['submit', 'cancel']);
+    assert.strictEqual((await observations(w.id)).length, 0);
+    assert.deepStrictEqual(await ranRows(w.id), [['disabled', 'watch_changed', 5]]);
+});
+
+t("a count of the day's jobs that fails is not zero: nothing is sent", async () => {
+    calls.length = 0;
+    const carrier = createRunCarrier({ run: runChecks, timeoutMs: TIMEOUT, now: () => clock, sleep: runSleep, spent: async () => { throw new Error('the database is gone'); } });
+    const out = await carrier.run({ watch: { id: 'wch_x', project_id: P, source: source(), budget: { checks_per_day: 9 } }, owner: PERSON.sub });
+    assert.deepStrictEqual([out.state, out.error_code], ['http_error', 'watch.run_budget_unreadable']);
+    assert.doesNotMatch(out.detail, /database/);
+    const none = createRunCarrier({ run: runChecks, timeoutMs: TIMEOUT, now: () => clock, sleep: runSleep });
+    assert.strictEqual((await none.run({ watch: { id: 'wch_x', project_id: P, source: source(), budget: { checks_per_day: 9 } }, owner: PERSON.sub })).error_code, 'watch.run_budget_unreadable');
+    assert.strictEqual(calls.length, 0);
 });
 
 t('done', async () => { await svc.stop(); });
