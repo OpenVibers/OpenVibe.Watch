@@ -24,8 +24,8 @@
  *
  * Cost and budget (plan 234): every answer after a job may have been made carries `run_seconds`, what the job used as
  * Run's usage.seconds says, or the job's whole limit when Run did not say (a timeout, a lost reply, a failed read):
- * an unknown cost is never counted as free. check.js records it on the check run (check_runs.run_seconds). Before a job
- * is sent the watch's budget is read:
+ * an unknown cost is never counted as free, and a refusal of the repeated submit does not undo the unanswered first
+ * one. check.js records it on the check run (check_runs.run_seconds). Before a job is sent the watch's budget is read:
  *   - budget.checks_per_day is required (watch.run_budget_required): at most that many Run jobs in the last 24 hours,
  *     counted from check_runs; one more is budget_exceeded (watch.run_budget_spent). A count that fails sends nothing.
  *   - budget.max_runtime_ms, when set, shortens the job's limits, its ttl_ms and Watch's wait below the carrier's timeout.
@@ -124,6 +124,9 @@ function createRunCarrier({ run, timeoutMs, pollMs = 2000, now = Date.now, sleep
             let id;
             let seen;
             const submit = () => run.submit({ ...scope, job, idempotencyKey: `watch:${watch.id}:${startedAt}` });
+            // A submit that got no answer may have made the job. That stays true until Run hands the job back: a refusal
+            // of the second ask (a 429, a 4xx) says nothing about the first, so it does not make the check free.
+            let uncertain = false;
             try {
                 let out;
                 try {
@@ -131,14 +134,22 @@ function createRunCarrier({ run, timeoutMs, pollMs = 2000, now = Date.now, sleep
                 } catch (err) {
                     // No answer is not "no job": ask again with the same key and body, which answers the job Run made.
                     if (!unanswered(err) || now() >= deadline) throw err;
+                    uncertain = true;
                     out = await submit();
                 }
                 id = out.id;
                 seen = out.job;
             } catch (err) {
                 const code = err && err.code ? String(err.code) : 'run_unreachable';
-                // Run's refusal made no job; a submit that never got an answer may have, and counts as the whole limit.
-                return { ...base, state: err && err.status === 429 ? 'rate_limited' : 'http_error', error_code: code, detail: said(err, 'OpenVibe.Run did not take the job'), run_seconds: unanswered(err) ? limitSeconds : null };
+                // Run's refusal of the only ask made no job; a submit that never got an answer may have, and counts as the
+                // whole limit, whatever the ask after it was answered.
+                const mayExist = uncertain || unanswered(err);
+                const detail = said(err, 'OpenVibe.Run did not take the job');
+                return {
+                    ...base, state: err && err.status === 429 ? 'rate_limited' : 'http_error', error_code: code,
+                    detail: uncertain && !unanswered(err) ? `${detail} (after a submit that got no answer, which may have made the job: it counts as the whole limit)`.slice(0, 500) : detail,
+                    run_seconds: mayExist ? limitSeconds : null,
+                };
             }
             if (!id) return { ...base, state: 'http_error', error_code: 'run_no_job', detail: 'OpenVibe.Run answered without a job', run_seconds: limitSeconds };
             // The job after the cancel says what it used, when Run answers it; otherwise the whole limit counts.

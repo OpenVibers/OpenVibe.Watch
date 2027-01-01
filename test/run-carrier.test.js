@@ -274,6 +274,40 @@ t("the watch's max_runtime_ms bounds the job; a job whose use Run never said cou
     assert.deepStrictEqual(await ranRows(w.id), [['timeout', 'run_timeout', 2], ['http_error', 'sdk.http_502', 2]]);
 });
 
+t('lost-then-refused: a submit with no answer still counts when the repeated submit is refused, and the day counts it', async () => {
+    const w = await create({ budget: { checks_per_day: 2, max_runtime_ms: 2000 } });
+    const lost = () => Object.assign(new Error('Run answered 502'), { status: 502, code: 'sdk.http_502' });
+    const refused = () => Object.assign(new Error('too many jobs'), { status: 429, code: 'run.rate_limited' });
+    // A 429 on the only submit: Run's answer, no job, not counted.
+    calls.length = 0;
+    submitFails = [refused()];
+    assert.strictEqual((await check(w.id)).run.state, 'rate_limited');
+    assert.deepStrictEqual(kinds(), ['submit']);
+    // Lost, then refused with the same key: the first may have made a job, so the whole limit counts.
+    calls.length = 0;
+    submitFails = [lost(), refused()];
+    const mixed = (await check(w.id)).run;
+    assert.deepStrictEqual(kinds(), ['submit', 'submit']);
+    assert.strictEqual(calls[0][1].idempotencyKey, calls[1][1].idempotencyKey);
+    assert.deepStrictEqual([mixed.state, mixed.error_code], ['rate_limited', 'run.rate_limited']);
+    assert.match(mixed.detail, /may have made the job/);
+    // Lost, then recovered: Run's own usage is the cost.
+    calls.length = 0;
+    submitFails = [lost()];
+    reads = [job('succeeded', { result: { price: 20 }, usage: { seconds: 0.7, wall_ms: 700, cpu_ms: null, mem_peak_bytes: null } })];
+    assert.strictEqual((await check(w.id)).run.state, 'changed');
+    submitFails = [];
+    assert.deepStrictEqual(await ranRows(w.id), [
+        ['rate_limited', 'run.rate_limited', null], ['rate_limited', 'run.rate_limited', 2], ['changed', null, 0.7],
+    ]);
+    // Two jobs counted (the uncertain one and the recovered one): the day's limit of 2 stops the next.
+    calls.length = 0;
+    const out = await check(w.id);
+    assert.deepStrictEqual([out.run.state, out.run.error_code], ['budget_exceeded', 'watch.run_budget_spent']);
+    assert.match(out.run.detail, /2 of 2 jobs in the last 24 hours \(2\.7 s\)/);
+    assert.strictEqual(calls.length, 0);
+});
+
 t('a budget edited while Run works is a changed watch: the job is cancelled, nothing is stated, the job still counts', async () => {
     const w = await create({ budget: { checks_per_day: 3 } });
     calls.length = 0;
