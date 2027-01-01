@@ -22,6 +22,7 @@ const { createMachines } = require('./machines');
 const { createFetcher, guardedFetch } = require('./net/fetcher');
 const { createSpacer } = require('./spacer');
 const { createCarriers } = require('./carriers');
+const { createRunSpent } = require('./carriers/run');
 const { extract } = require('./extract');
 const condition = require('./condition');   // { evaluate, hasChanged, holds, … }
 const { createCheck } = require('./check');
@@ -94,7 +95,7 @@ async function start({ config, env = process.env, db: givenDb = null, now = () =
     const codesForUsage = givenCodes || (client ? createCodesTasks(client, { baseUrl: config.actions.codesUrl }) : null);
     // A run source is one bounded browser job on OpenVibe.Run (carriers/run.js), only with WATCH_RUN_CARRIER=1.
     const runForChecks = givenRunChecks || (client ? createRunJobs(client, { baseUrl: config.actions.runUrl }) : null);
-    const carriers = createCarriers({ fetcher: spacedFetcher(fetcher, spacer), config, log, machines, projectSecrets, codes: codesForUsage, runJobs: runForChecks, now, ...(runSleep ? { sleep: runSleep } : {}) });
+    const carriers = createCarriers({ fetcher: spacedFetcher(fetcher, spacer), config, log, machines, projectSecrets, codes: codesForUsage, runJobs: runForChecks, runSpent: createRunSpent(db), now, ...(runSleep ? { sleep: runSleep } : {}) });
     const notifications = client ? createNotificationsClient(client) : null;
     const actorTasks = client ? createActorTasks(client, { baseUrl: config.actions.actorUrl, tokenProvider }) : null;
     // Webhook actions leave through the same guard as every fetch (server/net/post.js).
